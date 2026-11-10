@@ -26,6 +26,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.net.ConnectivityManager
@@ -1317,16 +1318,71 @@ class MainActivity : ComponentActivity() {
 
     private fun downloadAndInstallUpdate() {
         if (updateUrl.isEmpty()) return
+        val parsedUri = Uri.parse(updateUrl)
+        val host = parsedUri.host?.lowercase() ?: ""
+        // Strict HTTPS domain verification to prevent phishing or rogue downloads
+        if (parsedUri.scheme != "https" || (!host.endsWith("github.com") && !host.endsWith("githubusercontent.com"))) {
+            Toast.makeText(this, "Untrusted update host rejected for security.", Toast.LENGTH_SHORT).show()
+            return
+        }
         val file =
             File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "MeloMusic_Update.apk")
         if (file.exists()) file.delete()
-        val request = DownloadManager.Request(Uri.parse(updateUrl))
+        val request = DownloadManager.Request(parsedUri)
             .setTitle("Downloading Melo Update")
             .setDescription("Upgrading your sonic sanctuary...")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationUri(Uri.fromFile(file))
         downloadId =
             (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+    }
+
+    private fun verifyApkAuthenticity(context: Context, apkFile: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
+
+            // 1. Verify package name matches com.melomusic.app
+            if (archiveInfo.packageName != context.packageName) {
+                return false
+            }
+
+            // 2. Verify signing certificate matches the currently running app
+            val currentInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, flags)
+            }
+
+            val currentSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                currentInfo.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()
+            } else {
+                @Suppress("DEPRECATION")
+                currentInfo.signatures?.map { it.toCharsString() }?.toSet()
+            }
+
+            val updateSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()
+            } else {
+                @Suppress("DEPRECATION")
+                archiveInfo.signatures?.map { it.toCharsString() }?.toSet()
+            }
+
+            if (!currentSignatures.isNullOrEmpty() && !updateSignatures.isNullOrEmpty()) {
+                val matches = currentSignatures.intersect(updateSignatures).isNotEmpty()
+                if (!matches) return false
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun installApk(context: Context) {
@@ -1336,6 +1392,17 @@ class MainActivity : ComponentActivity() {
                 "MeloMusic_Update.apk"
             )
             if (file.exists()) {
+                // Anti-Malware / Virus check: Verify package identity & cryptographic signature before launching installer
+                if (!verifyApkAuthenticity(context, file)) {
+                    file.delete()
+                    Toast.makeText(
+                        context,
+                        "Update rejected: Signature or package verification failed. Security threat prevented.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+
                 val uri =
                     FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
                 val intent = Intent(Intent.ACTION_VIEW).apply {

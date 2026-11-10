@@ -2,6 +2,9 @@
 package com.melomusic.app.data
 
 import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -43,7 +46,35 @@ class SupabaseSyncManager(
         const val SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InluZWJxeG52YXdmZWJzcnJybW1yIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE5NjM4ODIsImV4cCI6MjEwNzUzOTg4Mn0.o2bPzvJ1VSFk2NloXrF9W4BNVv4sJpteMOnD11l1G8w"
     }
 
-    private val authPrefs = context.getSharedPreferences("melo_supabase_auth", Context.MODE_PRIVATE)
+    private val authPrefs: SharedPreferences = run {
+        try {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            val secure = EncryptedSharedPreferences.create(
+                context,
+                "melo_secure_auth",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+            // One-time migration from legacy unencrypted prefs
+            val legacy = context.getSharedPreferences("melo_supabase_auth", Context.MODE_PRIVATE)
+            val legacyTokens = legacy.all
+            if (legacyTokens.isNotEmpty()) {
+                val editor = secure.edit()
+                legacyTokens.forEach { (k, v) ->
+                    if (v is String) editor.putString(k, v)
+                }
+                editor.apply()
+                legacy.edit().clear().apply()
+            }
+            secure
+        } catch (_: Exception) {
+            // Fallback for rare devices with unsupported hardware Keystores
+            context.getSharedPreferences("melo_supabase_auth", Context.MODE_PRIVATE)
+        }
+    }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     val isConfigured: Boolean
