@@ -20,6 +20,27 @@ object PlaybackQueueManager {
     private val _playMode = MutableStateFlow(MODE_REPEAT_ALL)
     val playMode: StateFlow<Int> = _playMode.asStateFlow()
 
+    private val _likedSongIds = MutableStateFlow<Set<String>>(emptySet())
+    val likedSongIds: StateFlow<Set<String>> = _likedSongIds.asStateFlow()
+
+    fun setLikedSongIds(ids: Set<String>) {
+        _likedSongIds.value = ids
+    }
+
+    fun isSongLiked(songId: String?): Boolean {
+        return songId != null && songId in _likedSongIds.value
+    }
+
+    fun toggleLocalLike(songId: String): Boolean {
+        val current = _likedSongIds.value.toMutableSet()
+        val nowLiked = if (current.remove(songId)) false else {
+            current.add(songId)
+            true
+        }
+        _likedSongIds.value = current
+        return nowLiked
+    }
+
     // Resolved stream URLs cache: songId -> direct CDN URL or file:// URI
     private val streamUrlCache = mutableMapOf<String, String>()
 

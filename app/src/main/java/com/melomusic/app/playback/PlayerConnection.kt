@@ -148,6 +148,17 @@ class PlayerConnection(
         if (c.isPlaying) c.pause() else c.play()
     }
 
+    fun pause() {
+        val c = controller ?: return
+        if (c.isPlaying) {
+            c.pause()
+        }
+    }
+
+    fun setVolume(volume: Float) {
+        controller?.volume = volume.coerceIn(0f, 1f)
+    }
+
     fun seekTo(ms: Long) {
         controller?.seekTo(ms)
         _state.value = _state.value.copy(positionMs = ms)

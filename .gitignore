@@ -14,3 +14,7 @@
 .cxx
 local.properties
 .kotlin
+.vscode/
+*.jks
+*.keystore
+.env

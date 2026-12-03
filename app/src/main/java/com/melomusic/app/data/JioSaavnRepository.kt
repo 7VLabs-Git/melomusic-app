@@ -225,11 +225,10 @@ class JioSaavnRepository(private val context: Context? = null) {
     }
 
     private fun applyPreferredBitrate(rawUrl: String): String {
-        val qualityPref = vaultPrefs?.getString("pref_streaming_quality", "320 kbps (Extreme)").orEmpty()
+        val qualityPref = vaultPrefs?.getString("pref_streaming_quality", "Data Saver").orEmpty()
         val targetSuffix = when {
-            qualityPref.contains("96") -> "_96.mp4"
-            qualityPref.contains("160") -> "_160.mp4"
-            else -> "_320.mp4"
+            qualityPref.contains("High", ignoreCase = true) || qualityPref.contains("320") -> "_320.mp4"
+            else -> "_96.mp4"
         }
         return rawUrl
             .replace("_96.mp4", targetSuffix)
@@ -253,11 +252,11 @@ class JioSaavnRepository(private val context: Context? = null) {
     var currentContinuationToken: String? = null
         private set
 
-    suspend fun searchSongs(query: String): List<Song> = withContext(Dispatchers.IO) {
+    suspend fun searchSongs(query: String, page: Int = 1): List<Song> = withContext(Dispatchers.IO) {
         val list = mutableListOf<Song>()
         try {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
-            val url = "https://www.jiosaavn.com/api.php?__call=search.getResults&q=$encodedQuery&p=1&n=30&_format=json&_marker=0&api_version=4&ctx=web6dot0"
+            val url = "https://www.jiosaavn.com/api.php?__call=search.getResults&q=$encodedQuery&p=$page&n=30&_format=json&_marker=0&api_version=4&ctx=web6dot0"
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
@@ -520,29 +519,17 @@ class JioSaavnRepository(private val context: Context? = null) {
         if (!song.localPath.isNullOrBlank()) return@withContext song.localPath
 
         val userPrefQuality = context?.getSharedPreferences("melo_vault", Context.MODE_PRIVATE)
-            ?.getString("pref_streaming_quality", null)
+            ?.getString("pref_streaming_quality", "Data Saver") ?: "Data Saver"
 
-        val preferredBitrate = when {
-            userPrefQuality?.startsWith("320") == true -> NetworkQualityHelper.AudioBitratePreference.HIGH_320
-            userPrefQuality?.startsWith("160") == true -> NetworkQualityHelper.AudioBitratePreference.STANDARD_160
-            else -> context?.let { NetworkQualityHelper.getPreferredBitrate(it) }
-                ?: NetworkQualityHelper.AudioBitratePreference.HIGH_320
-        }
-
-        val isDataSaver96 = userPrefQuality?.startsWith("96") == true
+        val isHighQuality = userPrefQuality.contains("High", ignoreCase = true) ||
+            userPrefQuality.contains("320")
 
         val cached = db?.songDao()?.getSongById(song.id)
         if (cached != null) {
             val baseCachedUrl = cached.streamUrl320?.takeIf { it.isNotBlank() }
                 ?: cached.streamUrl160?.takeIf { it.isNotBlank() }
             if (baseCachedUrl != null) {
-                return@withContext if (!userPrefQuality.isNullOrBlank()) {
-                    applyPreferredBitrate(baseCachedUrl)
-                } else if (preferredBitrate == NetworkQualityHelper.AudioBitratePreference.HIGH_320 && !cached.streamUrl320.isNullOrBlank()) {
-                    cached.streamUrl320
-                } else {
-                    cached.streamUrl160 ?: baseCachedUrl
-                }
+                return@withContext applyPreferredBitrate(baseCachedUrl)
             }
         }
 
@@ -576,13 +563,88 @@ class JioSaavnRepository(private val context: Context? = null) {
                 )
             )
 
-            return@withContext when {
-                isDataSaver96 -> url96
-                preferredBitrate == NetworkQualityHelper.AudioBitratePreference.HIGH_320 -> url320
-                else -> url160
-            }
+            return@withContext if (isHighQuality) url320 else url96
         }
         null
+    }
+
+    /**
+     * Resolves a verified stream URL for a specific download bitrate (320, 160, or 96 kbps),
+     * falling back gracefully if the requested bitrate is unavailable on the CDN.
+     */
+    suspend fun getStreamUrlForDownloadQuality(song: Song, bitrateKbps: Int): String? = withContext(Dispatchers.IO) {
+        val cached = db?.songDao()?.getSongById(song.id)
+        val baseUrl = cached?.streamUrl320?.takeIf { it.isNotBlank() }
+            ?: cached?.streamUrl160?.takeIf { it.isNotBlank() }
+            ?: getRemoteDecryptedUrl(song)
+            ?: return@withContext null
+
+        val candidateBitrates = when (bitrateKbps) {
+            320 -> listOf(320, 160, 96)
+            160 -> listOf(160, 96)
+            else -> listOf(96, 160)
+        }
+
+        for (rate in candidateBitrates) {
+            val candidateUrl = baseUrl
+                .replace("_320.mp4", "_${rate}.mp4")
+                .replace("_160.mp4", "_${rate}.mp4")
+                .replace("_96.mp4", "_${rate}.mp4")
+                .replace("_320.mp3", "_${rate}.mp3")
+                .replace("_160.mp3", "_${rate}.mp3")
+                .replace("_96.mp3", "_${rate}.mp3")
+
+            val reachable = runCatching {
+                val headReq = Request.Builder()
+                    .url(candidateUrl)
+                    .head()
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                    .build()
+                client.newCall(headReq).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+
+            if (reachable) return@withContext candidateUrl
+        }
+        baseUrl
+    }
+
+    /**
+     * Fetches curated tracks for a Browse Sonic Realm by running multiple targeted queries
+     * in parallel, deduplicating, and filtering out off-topic devotional/spam uploads.
+     */
+    suspend fun searchRealmSongs(
+        queries: List<String>,
+        excludeDevotional: Boolean = true
+    ): List<Song> = withContext(Dispatchers.IO) {
+        val spamTokens = listOf(
+            "bhajan", "aarti", "arti ", "arti(", "chalisa", "mantra", "stotra",
+            "kirtan", "bhakti", "hanuman", "gayatri", "mata rani", "shri krishna",
+            "shiv tandav", "ganesh", "navratri", "ringtone", "karaoke", "dialogue"
+        )
+        val perQueryLists = queries.shuffled().map { q ->
+            val randomPage = (1..2).random()
+            val primary = searchSongs(q, page = randomPage)
+            if (primary.isNotEmpty()) primary else searchSongs(q, page = 1)
+        }
+        val merged = mutableListOf<Song>()
+        val seenIds = mutableSetOf<String>()
+        val seenTitles = mutableSetOf<String>()
+        val maxLen = perQueryLists.maxOfOrNull { it.size } ?: 0
+
+        for (i in 0 until maxLen) {
+            for (list in perQueryLists) {
+                val song = list.getOrNull(i) ?: continue
+                if (!seenIds.add(song.id)) continue
+                val normTitle = normalizeTitle(song.title)
+                if (normTitle.isNotBlank() && !seenTitles.add(normTitle)) continue
+                if (excludeDevotional) {
+                    val combined = "${song.title} ${song.album} ${song.artist}".lowercase()
+                    if (spamTokens.any { combined.contains(it) }) continue
+                }
+                merged.add(song)
+            }
+        }
+        merged.shuffled()
     }
 
     @Suppress("GetInstance")

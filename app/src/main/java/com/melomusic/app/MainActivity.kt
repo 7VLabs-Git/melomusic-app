@@ -7,8 +7,17 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import com.melomusic.app.R
 import com.melomusic.app.playback.MeloAudioCache
-import com.melomusic.app.playback.MeloAudioEffects
-import com.melomusic.app.ui.SonicStudioModalSheet
+import com.melomusic.app.playback.PlaybackQueueManager
+import com.melomusic.app.playback.SleepTimerManager
+import com.melomusic.app.playback.formatSleepTimerCountdown
+import com.melomusic.app.ui.BuyMeAChaiDialog
+import com.melomusic.app.ui.DownloadQualityModalSheet
+import com.melomusic.app.ui.LegalCompliancePrefs
+import com.melomusic.app.ui.LegalConsentDialog
+import com.melomusic.app.ui.PrivacyAndDataModalSheet
+import com.melomusic.app.ui.SleepTimerModalSheet
+import com.melomusic.app.ui.SoftwareUpdateScene
+import com.melomusic.app.ui.SonicImporterModalSheet
 import java.util.concurrent.ConcurrentHashMap
 import com.melomusic.app.data.AuthResult
 import com.melomusic.app.data.CloudVaultSnapshot
@@ -46,16 +55,16 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -188,6 +197,7 @@ sealed class NavRoute {
     object LikedSongs : NavRoute()
     object RecentlyPlayed : NavRoute()
     object Downloads : NavRoute()
+    object SoftwareUpdate : NavRoute()
 }
 
 data class UserPlaylist(
@@ -377,14 +387,25 @@ class MainActivity : ComponentActivity() {
 
     private var userProfileName by mutableStateOf<String?>(null)
     private var currentRoute by mutableStateOf<NavRoute>(NavRoute.Main)
+    private var updateReturnRoute by mutableStateOf<NavRoute>(NavRoute.Main)
     private var updateVersion by mutableStateOf<String?>(null)
     private var updateNotes by mutableStateOf("")
     private var updateUrl by mutableStateOf("")
+    private var updateSizeBytes by mutableLongStateOf(0L)
+    private var updatePublishedDate by mutableStateOf("")
+    private var updateCheckError by mutableStateOf<String?>(null)
+    private var lastUpdateCheckTimeMs by mutableLongStateOf(0L)
     private var isCheckingUpdate by mutableStateOf(false)
-    private var showUpdateSheetState by mutableStateOf(false)
+    private var isDownloadingUpdate by mutableStateOf(false)
+    private var updateDownloadProgress by mutableFloatStateOf(0f)
+    private var updateDownloadedBytes by mutableLongStateOf(0L)
+    private var updateTotalBytes by mutableLongStateOf(0L)
+    private var isUpdateReadyToInstall by mutableStateOf(false)
+    private var updateDownloadError by mutableStateOf<String?>(null)
+    private var updatePollJob: Job? = null
     private var downloadId by mutableLongStateOf(-1L)
 
-    private val audioEffects by lazy { MeloAudioEffects(this, lifecycleScope) }
+    private val sleepTimer by lazy { SleepTimerManager(this, lifecycleScope) }
     private var backgroundPlaybackJob: Job? = null
     private var activeMoodOrMixJob: Job? = null
 
@@ -394,7 +415,28 @@ class MainActivity : ComponentActivity() {
     private val updateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val id = intent?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
-            if (id == downloadId && context != null) installApk(context)
+            if (id == downloadId && id != -1L && context != null) {
+                isDownloadingUpdate = false
+                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                val cursor = dm?.query(DownloadManager.Query().setFilterById(id))
+                var succeeded = false
+                cursor?.use {
+                    if (it.moveToFirst()) {
+                        val statusIdx = it.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                        if (statusIdx != -1) {
+                            succeeded = it.getInt(statusIdx) == DownloadManager.STATUS_SUCCESSFUL
+                        }
+                    }
+                }
+                if (succeeded) {
+                    updateDownloadProgress = 1f
+                    isUpdateReadyToInstall = true
+                    updateDownloadError = null
+                    installApk(context)
+                } else {
+                    updateDownloadError = "Download failed. Please try again."
+                }
+            }
         }
     }
 
@@ -418,21 +460,33 @@ class MainActivity : ComponentActivity() {
             ContextCompat.RECEIVER_EXPORTED
         )
 
-        MusicService.onAudioSessionChanged = { sessionId ->
-            audioEffects.bindToAudioSession(sessionId)
-        }
-        if (MusicService.activeAudioSessionId > 0) {
-            audioEffects.bindToAudioSession(MusicService.activeAudioSessionId)
-        }
-
         MusicService.onSkipNextRequested = {
             lifecycleScope.launch(Dispatchers.Main.immediate) { playNext() }
         }
         MusicService.onSkipPreviousRequested = {
             lifecycleScope.launch(Dispatchers.Main.immediate) { playPrev() }
         }
+        MusicService.onToggleLikeRequested = { targetSong ->
+            lifecycleScope.launch(Dispatchers.Main.immediate) { toggleLikeSong(targetSong) }
+        }
+        MusicService.onCyclePlayModeRequested = {
+            lifecycleScope.launch(Dispatchers.Main.immediate) {
+                playMode = when (playMode) {
+                    MODE_REPEAT_ALL -> MODE_REPEAT_ONE
+                    MODE_REPEAT_ONE -> MODE_SHUFFLE
+                    else -> MODE_REPEAT_ALL
+                }
+                PlaybackQueueManager.setPlayMode(playMode)
+                MusicService.syncNotificationControls()
+            }
+        }
         MusicService.onTrackEndedAutoAdvance = {
             lifecycleScope.launch(Dispatchers.Main.immediate) {
+                if (sleepTimer.consumeStopAfterCurrentTrack()) {
+                    userPausedManually = true
+                    player.pause()
+                    return@launch
+                }
                 if (!userPausedManually) {
                     val activeId = player.state.value.song?.id
                     if (activeId == null || lastAutoAdvancedSongId != activeId) {
@@ -440,6 +494,17 @@ class MainActivity : ComponentActivity() {
                         playNext()
                     }
                 }
+            }
+        }
+        MusicService.onTrackAutoTransitioned = {
+            if (sleepTimer.consumeStopAfterCurrentTrack()) {
+                lifecycleScope.launch(Dispatchers.Main.immediate) {
+                    userPausedManually = true
+                    player.pause()
+                }
+                true
+            } else {
+                false
             }
         }
         MusicService.onPlaybackErrorRecovery = {
@@ -479,7 +544,8 @@ class MainActivity : ComponentActivity() {
         checkGithubForUpdates(silentBackgroundCheck = true)
 
         if (intent?.getBooleanExtra("OPEN_UPDATE_SHEET", false) == true) {
-            showUpdateSheetState = true
+            updateReturnRoute = NavRoute.Main
+            currentRoute = NavRoute.SoftwareUpdate
         }
         handleGoogleOAuthRedirect(intent)
 
@@ -490,7 +556,8 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra("OPEN_UPDATE_SHEET", false)) {
-            showUpdateSheetState = true
+            updateReturnRoute = NavRoute.Main
+            currentRoute = NavRoute.SoftwareUpdate
         }
         handleGoogleOAuthRedirect(intent)
     }
@@ -555,13 +622,17 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         backgroundPlaybackJob?.cancel()
         activeMoodOrMixJob?.cancel()
+        updatePollJob?.cancel()
         unregisterReceiver(updateReceiver)
         MusicService.onSkipNextRequested = null
         MusicService.onSkipPreviousRequested = null
+        MusicService.onToggleLikeRequested = null
+        MusicService.onCyclePlayModeRequested = null
         MusicService.onTrackEndedAutoAdvance = null
+        MusicService.onTrackAutoTransitioned = null
         MusicService.onPlaybackErrorRecovery = null
         MusicService.onAudioSessionChanged = null
-        audioEffects.releaseEffects()
+        sleepTimer.release()
         player.release()
         super.onDestroy()
     }
@@ -598,8 +669,13 @@ class MainActivity : ComponentActivity() {
                         activeId != null &&
                         lastAutoAdvancedSongId != activeId
                     ) {
-                        lastAutoAdvancedSongId = activeId
-                        playNext()
+                        if (sleepTimer.consumeStopAfterCurrentTrack()) {
+                            userPausedManually = true
+                            player.pause()
+                        } else {
+                            lastAutoAdvancedSongId = activeId
+                            playNext()
+                        }
                     }
                 }
             }
@@ -658,6 +734,8 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.Main) {
                     likedSongsList.clear()
                     likedSongsList.addAll(liked)
+                    PlaybackQueueManager.setLikedSongIds(liked.map { it.id }.toSet())
+                    MusicService.syncNotificationControls()
 
                     recentlyPlayedList.clear()
                     recentlyPlayedList.addAll(recent)
@@ -698,6 +776,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun persistLikedSongs() {
+        PlaybackQueueManager.setLikedSongIds(likedSongsList.map { it.id }.toSet())
+        MusicService.syncNotificationControls()
         saveVaultPayloadAsync("liked_songs", likedSongsList.toList())
         scheduleCloudVaultSync()
     }
@@ -771,6 +851,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun replaceSongInPlaylist(playlist: UserPlaylist, song: Song) {
+        updatePlaylistInState(playlist.name) { current ->
+            val updatedSongs = current.songs.toMutableList()
+            val existingIdx = updatedSongs.indexOfFirst { it.id == song.id }
+            if (existingIdx != -1) {
+                updatedSongs[existingIdx] = song
+            } else {
+                updatedSongs.add(song)
+            }
+            val updatedCover = current.coverUrl.ifBlank { song.thumbnailUrl }
+            current.copy(coverUrl = updatedCover, songs = updatedSongs)
+        }
+    }
+
     private fun resolvePlayableUrl(song: Song): String? {
         val dirs = listOf(
             File(filesDir, "downloads"),
@@ -812,7 +906,23 @@ class MainActivity : ComponentActivity() {
         return null
     }
 
+    private var pendingDownloadSong by mutableStateOf<Song?>(null)
+
     private fun downloadSongInternally(song: Song) {
+        if (downloadProgressMap[song.id] == -1f || downloadProgressMap[song.id] != null) return
+        val existing = resolvePlayableUrl(song)
+        if (existing != null) {
+            downloadProgressMap[song.id] = -1f
+            if (downloadedSongsList.none { it.id == song.id }) {
+                downloadedSongsList.add(0, song)
+                persistDownloadedSongs()
+            }
+            return
+        }
+        pendingDownloadSong = song
+    }
+
+    private fun executeSongDownload(song: Song, bitrateKbps: Int) {
         if (downloadProgressMap[song.id] == -1f || downloadProgressMap[song.id] != null) return
         downloadProgressMap[song.id] = 0.01f
 
@@ -831,12 +941,20 @@ class MainActivity : ComponentActivity() {
                     return@launch
                 }
 
-                var streamUrl = saavnRepository.getStreamUrl(song)
+                var streamUrl = saavnRepository.getStreamUrlForDownloadQuality(song, bitrateKbps)
                 if (streamUrl.isNullOrBlank()) {
-                    streamUrl = saavnRepository.getRemoteDecryptedUrl(song)
+                    streamUrl = saavnRepository.getStreamUrl(song)
+                        ?: saavnRepository.getRemoteDecryptedUrl(song)
                 }
                 if (streamUrl.isNullOrBlank()) {
-                    withContext(Dispatchers.Main) { downloadProgressMap.remove(song.id) }
+                    withContext(Dispatchers.Main) {
+                        downloadProgressMap.remove(song.id)
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Unable to resolve stream for download.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                     return@launch
                 }
 
@@ -1278,50 +1396,90 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkGithubForUpdates(silentBackgroundCheck: Boolean = false) {
-        if (!silentBackgroundCheck) isCheckingUpdate = true
+        if (isDownloadingUpdate) return
+        if (!silentBackgroundCheck) {
+            isCheckingUpdate = true
+            updateCheckError = null
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val req = Request.Builder()
                     .url("https://api.github.com/repos/7VLabs-Git/melomusic-app/releases/latest")
+                    .header("Accept", "application/vnd.github+json")
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        withContext(Dispatchers.Main) {
+                            if (!silentBackgroundCheck) {
+                                updateCheckError = "Could not reach release server (${resp.code})."
+                            }
+                            isCheckingUpdate = false
+                        }
+                        return@launch
+                    }
                     val raw = resp.body?.string() ?: ""
                     val json = JsonParser.parseString(raw).asJsonObject
                     val tag = json.get("tag_name")?.asString
                     val body =
                         json.get("body")?.asString ?: "Enhanced sound pipeline and UI improvements."
+                    val published = json.get("published_at")?.asString ?: ""
                     val assets = json.getAsJsonArray("assets")
                     var apkUrl = ""
+                    var apkSize = 0L
                     if (assets != null && assets.size() > 0) {
-                        apkUrl =
-                            assets.get(0).asJsonObject.get("browser_download_url")?.asString ?: ""
+                        val apkAsset = (0 until assets.size())
+                            .map { assets.get(it).asJsonObject }
+                            .firstOrNull {
+                                it.get("name")?.asString?.endsWith(".apk", ignoreCase = true) == true
+                            } ?: assets.get(0).asJsonObject
+                        apkUrl = apkAsset.get("browser_download_url")?.asString ?: ""
+                        apkSize = apkAsset.get("size")?.asLong ?: 0L
                     }
                     withContext(Dispatchers.Main) {
+                        lastUpdateCheckTimeMs = System.currentTimeMillis()
+                        updateCheckError = null
                         if (tag != null && isRemoteVersionNewer(currentAppVersionName, tag)) {
+                            if (updateVersion != tag) {
+                                isUpdateReadyToInstall = false
+                                isDownloadingUpdate = false
+                                updateDownloadError = null
+                            }
                             updateVersion = tag
                             updateNotes = body
                             updateUrl = apkUrl
+                            updateSizeBytes = apkSize
+                            updatePublishedDate = published
                             if (silentBackgroundCheck) {
                                 sendUpdatePushNotification(tag, body)
                             }
                         } else {
                             updateVersion = null
+                            updateUrl = ""
+                            updateSizeBytes = 0L
+                            updatePublishedDate = ""
+                            isUpdateReadyToInstall = false
                         }
                         isCheckingUpdate = false
                     }
                 }
             } catch (_: Exception) {
-                withContext(Dispatchers.Main) { isCheckingUpdate = false }
+                withContext(Dispatchers.Main) {
+                    if (!silentBackgroundCheck) {
+                        updateCheckError = "Check your internet connection and try again."
+                    }
+                    isCheckingUpdate = false
+                }
             }
         }
     }
 
     private fun downloadAndInstallUpdate() {
-        if (updateUrl.isEmpty()) return
+        if (updateUrl.isEmpty() || isDownloadingUpdate) return
         val parsedUri = Uri.parse(updateUrl)
         val host = parsedUri.host?.lowercase() ?: ""
         // Strict HTTPS domain verification to prevent phishing or rogue downloads
         if (parsedUri.scheme != "https" || (!host.endsWith("github.com") && !host.endsWith("githubusercontent.com"))) {
+            updateDownloadError = "Untrusted update host rejected for security."
             Toast.makeText(this, "Untrusted update host rejected for security.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1330,11 +1488,80 @@ class MainActivity : ComponentActivity() {
         if (file.exists()) file.delete()
         val request = DownloadManager.Request(parsedUri)
             .setTitle("Downloading Melo Update")
-            .setDescription("Upgrading your sonic sanctuary...")
+            .setDescription("Downloading Melo ${updateVersion.orEmpty()}")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationUri(Uri.fromFile(file))
         downloadId =
             (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+
+        isDownloadingUpdate = true
+        updateDownloadProgress = -1f
+        updateDownloadedBytes = 0L
+        updateTotalBytes = updateSizeBytes
+        isUpdateReadyToInstall = false
+        updateDownloadError = null
+
+        pollUpdateDownloadProgress(downloadId)
+    }
+
+    private fun pollUpdateDownloadProgress(targetDownloadId: Long) {
+        updatePollJob?.cancel()
+        updatePollJob = lifecycleScope.launch(Dispatchers.IO) {
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return@launch
+            while (isDownloadingUpdate && downloadId == targetDownloadId) {
+                var foundRow = false
+                var status = DownloadManager.STATUS_RUNNING
+                var downloaded = 0L
+                var total = updateSizeBytes
+                val cursor = dm.query(DownloadManager.Query().setFilterById(targetDownloadId))
+                cursor?.use {
+                    if (it.moveToFirst()) {
+                        foundRow = true
+                        val sIdx = it.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                        val dIdx = it.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                        val tIdx = it.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                        if (sIdx != -1) status = it.getInt(sIdx)
+                        if (dIdx != -1) downloaded = it.getLong(dIdx).coerceAtLeast(0L)
+                        if (tIdx != -1) {
+                            val reported = it.getLong(tIdx)
+                            if (reported > 0L) total = reported
+                        }
+                    }
+                }
+                if (!foundRow) {
+                    withContext(Dispatchers.Main) {
+                        isDownloadingUpdate = false
+                        updateDownloadError = "Download cancelled."
+                    }
+                    break
+                }
+                withContext(Dispatchers.Main) {
+                    updateDownloadedBytes = downloaded
+                    if (total > 0L) {
+                        updateTotalBytes = total
+                        updateDownloadProgress = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        updateDownloadProgress = -1f
+                    }
+                    when (status) {
+                        DownloadManager.STATUS_SUCCESSFUL -> {
+                            isDownloadingUpdate = false
+                            updateDownloadProgress = 1f
+                            isUpdateReadyToInstall = true
+                            updateDownloadError = null
+                        }
+                        DownloadManager.STATUS_FAILED -> {
+                            isDownloadingUpdate = false
+                            updateDownloadError = "Download failed. Please try again."
+                        }
+                    }
+                }
+                if (status == DownloadManager.STATUS_SUCCESSFUL || status == DownloadManager.STATUS_FAILED) {
+                    break
+                }
+                delay(300L)
+            }
+        }
     }
 
     private fun verifyApkAuthenticity(context: Context, apkFile: File): Boolean {
@@ -1425,8 +1652,16 @@ class MainActivity : ComponentActivity() {
         var playerTier by remember { mutableStateOf(PlayerTier.MINI) }
 
         var showAccountSheet by remember { mutableStateOf(false) }
+        var showPrivacyAndDataSheet by remember { mutableStateOf(false) }
         var showImportSheet by remember { mutableStateOf(false) }
         var selectedSongForOptions by remember { mutableStateOf<Song?>(null) }
+
+        val currentChaiVersionKey = "${BuildConfig.VERSION_CODE}_${BuildConfig.VERSION_NAME}"
+        var showChaiPopup by remember {
+            mutableStateOf(
+                prefs.getString("chai_dismissed_version", null) != currentChaiVersionKey
+            )
+        }
 
         var extractedArtworkColor by remember { mutableStateOf(Color(0xFFFF5252)) }
         var extractedSecondaryColor by remember { mutableStateOf(Color(0xFF00E5FF)) }
@@ -1492,6 +1727,14 @@ class MainActivity : ComponentActivity() {
 
                 playerTier == PlayerTier.EXPANDED -> {
                     playerTier = PlayerTier.MINI
+                }
+
+                currentRoute == NavRoute.SoftwareUpdate -> {
+                    currentRoute = updateReturnRoute
+                }
+
+                currentRoute == NavRoute.SoftwareUpdate -> {
+                    currentRoute = updateReturnRoute
                 }
 
                 currentRoute != NavRoute.Main -> {
@@ -1622,10 +1865,7 @@ class MainActivity : ComponentActivity() {
                                                 route.name,
                                                 route.cover,
                                                 route.songs.toMutableList()
-                                            ).also {
-                                                userPlaylists.add(0, it)
-                                                persistUserPlaylists()
-                                            }
+                                            )
                                     PlaylistDetailScene(
                                         playlist = targetPlaylist,
                                         onPlay = { s, q -> startSongPlayback(s, q) },
@@ -1687,8 +1927,37 @@ class MainActivity : ComponentActivity() {
                                     onBack = { currentRoute = NavRoute.Main },
                                     onSignInRequest = { currentRoute = NavRoute.AuthPortal },
                                     onCheckUpdates = {
-                                        showUpdateSheetState = true
+                                        updateReturnRoute = NavRoute.ProfilePortal
+                                        currentRoute = NavRoute.SoftwareUpdate
                                         checkGithubForUpdates(silentBackgroundCheck = false)
+                                    }
+                                )
+
+                                is NavRoute.SoftwareUpdate -> SoftwareUpdateScene(
+                                    currentVersion = currentAppVersionName,
+                                    currentVersionCode = BuildConfig.VERSION_CODE,
+                                    updateVersion = updateVersion,
+                                    updateNotes = updateNotes,
+                                    updateSizeBytes = updateSizeBytes,
+                                    updatePublishedAt = updatePublishedDate,
+                                    isCheckingUpdate = isCheckingUpdate,
+                                    updateCheckError = updateCheckError,
+                                    lastCheckedAtMs = lastUpdateCheckTimeMs,
+                                    isDownloading = isDownloadingUpdate,
+                                    downloadProgress = updateDownloadProgress,
+                                    downloadedBytes = updateDownloadedBytes,
+                                    totalBytes = updateTotalBytes,
+                                    isReadyToInstall = isUpdateReadyToInstall,
+                                    downloadError = updateDownloadError,
+                                    onBack = { currentRoute = updateReturnRoute },
+                                    onCheckForUpdate = {
+                                        checkGithubForUpdates(silentBackgroundCheck = false)
+                                    },
+                                    onDownloadAndInstall = {
+                                        downloadAndInstallUpdate()
+                                    },
+                                    onInstallReadyApk = {
+                                        installApk(this@MainActivity)
                                     }
                                 )
                             }
@@ -1716,7 +1985,9 @@ class MainActivity : ComponentActivity() {
             // LAYER 2: MiniPlayer Capsule
             AnimatedVisibility(
                 visible = playerState.song != null && playerTier == PlayerTier.MINI &&
-                        currentRoute != NavRoute.AuthPortal && currentRoute != NavRoute.ProfilePortal,
+                        currentRoute != NavRoute.AuthPortal &&
+                        currentRoute != NavRoute.ProfilePortal &&
+                        currentRoute != NavRoute.SoftwareUpdate,
                 enter = slideInVertically(
                     initialOffsetY = { it / 2 },
                     animationSpec = tween(260, easing = FastOutSlowInEasing)
@@ -1844,6 +2115,8 @@ class MainActivity : ComponentActivity() {
                                 MODE_REPEAT_ONE -> MODE_SHUFFLE
                                 else -> MODE_REPEAT_ALL
                             }
+                            PlaybackQueueManager.setPlayMode(playMode)
+                            MusicService.syncNotificationControls()
                         },
                         onSeek = { seekSong(it) },
                         onUserSeekingChange = { isUserSeeking = it },
@@ -2039,21 +2312,20 @@ class MainActivity : ComponentActivity() {
             if (showAccountSheet) {
                 var isEditingName by remember { mutableStateOf(false) }
                 var tempNameInput by remember { mutableStateOf(userProfileName ?: "") }
+                val accountSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
                 ModalBottomSheet(
                     onDismissRequest = { showAccountSheet = false },
+                    sheetState = accountSheetState,
                     containerColor = DeepSurface
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(24.dp).padding(bottom = 32.dp)) {
-                        Text(
-                            "Melo MUSIC",
-                            fontSize = 24.sp,
-                            color = TextPure,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Serif
-                        )
-                        Spacer(Modifier.height(24.dp))
-
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp)
+                            .padding(bottom = 32.dp)
+                    ) {
                         if (isEditingName) {
                             Column(Modifier.fillMaxWidth()) {
                                 Text(
@@ -2071,7 +2343,6 @@ class MainActivity : ComponentActivity() {
                                     cursorBrush = SolidColor(MeloAccent),
                                     modifier = Modifier.fillMaxWidth()
                                         .background(VoidBlack, RoundedCornerShape(12.dp))
-                                        .border(1.dp, GlassSurface, RoundedCornerShape(12.dp))
                                         .padding(14.dp)
                                 )
                                 Spacer(Modifier.height(14.dp))
@@ -2089,8 +2360,9 @@ class MainActivity : ComponentActivity() {
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.weight(1f)
                                     ) { Text("Save", color = TextPure) }
-                                    OutlinedButton(
+                                    Button(
                                         onClick = { isEditingName = false },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.weight(1f)
                                     ) { Text("Cancel", color = TextMuted) }
@@ -2102,11 +2374,6 @@ class MainActivity : ComponentActivity() {
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(Color(0xFF14141A))
-                                    .border(
-                                        width = 1.dp,
-                                        color = Color.White.copy(alpha = 0.08f),
-                                        shape = RoundedCornerShape(16.dp)
-                                    )
                                     .clickable {
                                         showAccountSheet = false
                                         if (supabaseSync.isLoggedIn || userProfileName != null) {
@@ -2122,12 +2389,7 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .size(38.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFFFFCD01).copy(alpha = 0.14f))
-                                        .border(
-                                            1.dp,
-                                            Color(0xFFFFCD01).copy(alpha = 0.35f),
-                                            CircleShape
-                                        ),
+                                        .background(Color(0xFFFFCD01).copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
@@ -2179,12 +2441,6 @@ class MainActivity : ComponentActivity() {
                                     fontWeight = FontWeight.Medium
                                 )
                             },
-                            supportingContent = {
-                                Text(
-                                    "Import songs from Spotify link",
-                                    color = TextMuted
-                                )
-                            },
                             leadingContent = {
                                 Icon(
                                     Icons.Rounded.CloudDownload,
@@ -2198,18 +2454,84 @@ class MainActivity : ComponentActivity() {
                                 showImportSheet = true
                             }
                         )
+                        var selectedQuality by remember {
+                            mutableStateOf(
+                                prefs.getString("pref_streaming_quality", "Data Saver")
+                                    ?: "Data Saver"
+                            )
+                        }
+                        val isHighQuality = selectedQuality.contains("High", ignoreCase = true) ||
+                                selectedQuality.contains("320")
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Rounded.GraphicEq,
+                                    tint = Color(0xFFFFCD01),
+                                    contentDescription = null
+                                )
+                                Spacer(Modifier.width(16.dp))
+                                Column {
+                                    Text(
+                                        "Audio Quality",
+                                        color = TextPure,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 15.sp
+                                    )
+                                    Text(
+                                        if (isHighQuality) "Highest quality" else "128 kbps",
+                                        color = TextMuted,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf("Data Saver", "High").forEach { option ->
+                                    val chosen = (option == "High" && isHighQuality) ||
+                                            (option == "Data Saver" && !isHighQuality)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(
+                                                if (chosen) Color(0xFFFFCD01)
+                                                else Color.Transparent
+                                            )
+                                            .clickable {
+                                                selectedQuality = option
+                                                prefs.edit().putString("pref_streaming_quality", option).apply()
+                                                preResolvedStreamUrls.clear()
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = option,
+                                            color = if (chosen) VoidBlack else TextMuted,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         ListItem(
                             headlineContent = {
                                 Text(
                                     "Check Updates",
                                     color = TextPure,
                                     fontWeight = FontWeight.Medium
-                                )
-                            },
-                            supportingContent = {
-                                Text(
-                                    "Current build: $currentAppVersionName",
-                                    color = TextMuted
                                 )
                             },
                             leadingContent = {
@@ -2222,12 +2544,96 @@ class MainActivity : ComponentActivity() {
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable {
                                 showAccountSheet = false
-                                showUpdateSheetState = true
+                                updateReturnRoute = NavRoute.Main
+                                currentRoute = NavRoute.SoftwareUpdate
                                 checkGithubForUpdates(silentBackgroundCheck = false)
+                            }
+                        )
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    "Privacy, Terms & Data",
+                                    color = TextPure,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            leadingContent = {
+                                Icon(
+                                    Icons.Rounded.VerifiedUser,
+                                    tint = Color(0xFFFFCD01),
+                                    contentDescription = null
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable {
+                                showAccountSheet = false
+                                showPrivacyAndDataSheet = true
                             }
                         )
                     }
                 }
+            }
+
+            BuyMeAChaiDialog(
+                visible = showChaiPopup &&
+                        currentRoute == NavRoute.Main &&
+                        currentTab == MeloTab.HOME &&
+                        playerTier == PlayerTier.MINI,
+                onDismiss = {
+                    showChaiPopup = false
+                    prefs.edit().putString("chai_dismissed_version", currentChaiVersionKey).apply()
+                }
+            )
+
+            var showLegalConsentDialog by remember {
+                mutableStateOf(!LegalCompliancePrefs.isAccepted(context))
+            }
+
+            if (showLegalConsentDialog) {
+                LegalConsentDialog(
+                    onAccepted = { showLegalConsentDialog = false }
+                )
+            }
+
+            if (showPrivacyAndDataSheet) {
+                PrivacyAndDataModalSheet(
+                    onDismiss = { showPrivacyAndDataSheet = false },
+                    onExportData = {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val exportMap = mapOf(
+                                "exported_at" to System.currentTimeMillis(),
+                                "terms_acceptance" to LegalCompliancePrefs.getAcceptanceSummary(context),
+                                "liked_songs" to likedSongsList.toList(),
+                                "recently_played" to recentlyPlayedList.toList(),
+                                "user_playlists" to userPlaylists.toList()
+                            )
+                            val outDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                            val outFile = java.io.File(outDir, "melomusic_data_export.json")
+                            outFile.writeText(gson.toJson(exportMap))
+                        }
+                    },
+                    onDeleteAllData = {
+                        likedSongsList.clear()
+                        recentlyPlayedList.clear()
+                        userPlaylists.clear()
+                        prefs.edit().clear().apply()
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            vaultDb.clearAllTables()
+                        }
+                        Toast.makeText(context, "All local data deleted", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+
+            pendingDownloadSong?.let { targetDlSong ->
+                DownloadQualityModalSheet(
+                    song = targetDlSong,
+                    onDismiss = { pendingDownloadSong = null },
+                    onSelectQuality = { bitrate ->
+                        pendingDownloadSong = null
+                        executeSongDownload(targetDlSong, bitrate)
+                    }
+                )
             }
 
             if (showImportSheet) {
@@ -2236,422 +2642,208 @@ class MainActivity : ComponentActivity() {
                 var importProgress by remember { mutableFloatStateOf(0f) }
                 var importStatus by remember { mutableStateOf("") }
 
-                ModalBottomSheet(
-                    onDismissRequest = { if (!isImporting) showImportSheet = false },
-                    containerColor = DeepSurface
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(26.dp).padding(bottom = 36.dp)) {
-                        Text(
-                            "Sonic Importer",
-                            fontSize = 24.sp,
-                            color = TextPure,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Serif
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Paste a Spotify playlist link to extract genuine songs.",
-                            color = TextMuted,
-                            fontSize = 13.sp
-                        )
-                        Spacer(Modifier.height(24.dp))
+                SonicImporterModalSheet(
+                    linkOrName = linkOrName,
+                    onLinkChange = { linkOrName = it },
+                    isImporting = isImporting,
+                    importProgress = importProgress,
+                    importStatus = importStatus,
+                    onDismiss = { showImportSheet = false },
+                    onStartImport = {
+                        isImporting = true
+                        importProgress = 0.05f
+                        importStatus = "Connecting to Spotify..."
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            var playlistTitle = "Imported Playlist"
+                            var playlistCover = ""
+                            val trackQueryList = mutableListOf<Pair<String, String>>()
+                            val resolvedSongs = mutableListOf<Song>()
 
-                        if (isImporting) {
-                            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
-                                LinearProgressIndicator(
-                                    progress = { importProgress },
-                                    modifier = Modifier.fillMaxWidth().height(8.dp)
-                                        .clip(RoundedCornerShape(4.dp)),
-                                    color = Color(0xFFFFD54F),
-                                    trackColor = GlassSurface
-                                )
-                                Spacer(Modifier.height(14.dp))
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        importStatus,
-                                        color = TextPure,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        "${(importProgress * 100).roundToInt()}%",
-                                        color = Color(0xFFFFD54F),
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                            var targetUrl = linkOrName.trim()
+                            if (targetUrl.contains("spotify.link")) {
+                                try {
+                                    val headReq = Request.Builder().url(targetUrl)
+                                        .header("User-Agent", "Mozilla/5.0").build()
+                                    httpClient.newCall(headReq).execute().use { headResp ->
+                                        targetUrl = headResp.request.url.toString()
+                                    }
+                                } catch (_: Exception) {
                                 }
                             }
-                        } else {
-                            BasicTextField(
-                                value = linkOrName,
-                                onValueChange = { linkOrName = it },
-                                textStyle = TextStyle(color = TextPure, fontSize = 15.sp),
-                                singleLine = true,
-                                cursorBrush = SolidColor(Color(0xFFFFD54F)),
-                                modifier = Modifier.fillMaxWidth()
-                                    .background(VoidBlack, RoundedCornerShape(14.dp))
-                                    .border(1.dp, GlassSurface, RoundedCornerShape(14.dp))
-                                    .padding(16.dp),
-                                decorationBox = { inner ->
-                                    if (linkOrName.isEmpty()) Text(
-                                        "Paste Spotify playlist link...",
-                                        color = TextSubtle,
-                                        fontSize = 14.sp
-                                    ) else inner()
-                                }
-                            )
-                        }
 
-                        Spacer(Modifier.height(24.dp))
-                        Button(
-                            onClick = {
-                                isImporting = true
-                                importProgress = 0.05f
-                                importStatus = "Connecting to Spotify..."
-                                lifecycleScope.launch(Dispatchers.IO) {
-                                    var playlistTitle = "Imported Playlist"
-                                    var playlistCover = ""
-                                    val trackQueryList = mutableListOf<Pair<String, String>>()
-                                    val resolvedSongs = mutableListOf<Song>()
+                            if (targetUrl.contains("spotify.com")) {
+                                try {
+                                    val type = when {
+                                        targetUrl.contains("/album/") -> "album"
+                                        targetUrl.contains("/track/") -> "track"
+                                        else -> "playlist"
+                                    }
+                                    val idMatch =
+                                        Regex("$type/([a-zA-Z0-9]+)").find(targetUrl)
+                                    val spotifyId = idMatch?.groupValues?.get(1)
 
-                                    var targetUrl = linkOrName.trim()
-                                    if (targetUrl.contains("spotify.link")) {
-                                        try {
-                                            val headReq = Request.Builder().url(targetUrl)
-                                                .header("User-Agent", "Mozilla/5.0").build()
-                                            httpClient.newCall(headReq).execute().use { headResp ->
-                                                targetUrl = headResp.request.url.toString()
-                                            }
-                                        } catch (_: Exception) {
+                                    try {
+                                        val oembedUrl =
+                                            "https://open.spotify.com/oembed?url=${
+                                                URLEncoder.encode(
+                                                    targetUrl,
+                                                    "UTF-8"
+                                                )
+                                            }"
+                                        val oembedReq = Request.Builder().url(oembedUrl)
+                                            .header("User-Agent", "Mozilla/5.0").build()
+                                        httpClient.newCall(oembedReq).execute().use { res ->
+                                            val oembedResp = res.body?.string() ?: ""
+                                            val oembedJson =
+                                                JsonParser.parseString(oembedResp).asJsonObject
+                                            playlistTitle =
+                                                oembedJson.get("title")?.asString
+                                                    ?: playlistTitle
+                                            playlistCover =
+                                                oembedJson.get("thumbnail_url")?.asString
+                                                    ?: playlistCover
                                         }
+                                    } catch (_: Exception) {
                                     }
 
-                                    if (targetUrl.contains("spotify.com")) {
-                                        try {
-                                            val type = when {
-                                                targetUrl.contains("/album/") -> "album"
-                                                targetUrl.contains("/track/") -> "track"
-                                                else -> "playlist"
-                                            }
-                                            val idMatch =
-                                                Regex("$type/([a-zA-Z0-9]+)").find(targetUrl)
-                                            val spotifyId = idMatch?.groupValues?.get(1)
+                                    if (spotifyId != null) {
+                                        val embedUrl =
+                                            "https://open.spotify.com/embed/$type/$spotifyId"
+                                        val embedReq = Request.Builder()
+                                            .url(embedUrl)
+                                            .header(
+                                                "User-Agent",
+                                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+                                            )
+                                            .header("Accept-Language", "en-US,en;q=0.9")
+                                            .build()
+                                        val respHtml =
+                                            httpClient.newCall(embedReq).execute()
+                                                .use { it.body?.string() ?: "" }
 
+                                        val nextDataMatch = Regex(
+                                            """<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)</script>""",
+                                            RegexOption.IGNORE_CASE
+                                        ).find(respHtml)
+                                        val jsonContent = nextDataMatch?.groupValues?.get(1)
+
+                                        if (!jsonContent.isNullOrBlank()) {
                                             try {
-                                                val oembedUrl =
-                                                    "https://open.spotify.com/oembed?url=${
-                                                        URLEncoder.encode(
-                                                            targetUrl,
-                                                            "UTF-8"
-                                                        )
-                                                    }"
-                                                val oembedReq = Request.Builder().url(oembedUrl)
-                                                    .header("User-Agent", "Mozilla/5.0").build()
-                                                httpClient.newCall(oembedReq).execute().use { res ->
-                                                    val oembedResp = res.body?.string() ?: ""
-                                                    val oembedJson =
-                                                        JsonParser.parseString(oembedResp).asJsonObject
-                                                    playlistTitle =
-                                                        oembedJson.get("title")?.asString
-                                                            ?: playlistTitle
-                                                    playlistCover =
-                                                        oembedJson.get("thumbnail_url")?.asString
-                                                            ?: playlistCover
+                                                val root =
+                                                    JsonParser.parseString(jsonContent).asJsonObject
+                                                val entity = root.getAsJsonObject("props")
+                                                    ?.getAsJsonObject("pageProps")
+                                                    ?.getAsJsonObject("state")
+                                                    ?.getAsJsonObject("data")
+                                                    ?.getAsJsonObject("entity")
+
+                                                if (entity != null) {
+                                                    val name = entity.get("name")?.asString
+                                                        ?: entity.get("title")?.asString
+                                                    if (!name.isNullOrBlank()) playlistTitle =
+                                                        name
+                                                    val trackArray =
+                                                        entity.getAsJsonArray("trackList")
+                                                    if (trackArray != null) {
+                                                        for (i in 0 until trackArray.size()) {
+                                                            val tObj =
+                                                                trackArray.get(i).asJsonObject
+                                                            val tName =
+                                                                tObj.get("title")?.asString
+                                                                    ?: tObj.get("name")?.asString
+                                                                    ?: ""
+                                                            val tArtist =
+                                                                tObj.get("subtitle")?.asString
+                                                                    ?: ""
+                                                            if (tName.isNotBlank()) {
+                                                                trackQueryList.add(
+                                                                    Pair(
+                                                                        tName,
+                                                                        tArtist
+                                                                    )
+                                                                )
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             } catch (_: Exception) {
                                             }
+                                        }
 
-                                            if (spotifyId != null) {
-                                                val embedUrl =
-                                                    "https://open.spotify.com/embed/$type/$spotifyId"
-                                                val embedReq = Request.Builder()
-                                                    .url(embedUrl)
-                                                    .header(
-                                                        "User-Agent",
-                                                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                                                    )
-                                                    .header("Accept-Language", "en-US,en;q=0.9")
-                                                    .build()
-                                                val respHtml =
-                                                    httpClient.newCall(embedReq).execute()
-                                                        .use { it.body?.string() ?: "" }
-
-                                                val nextDataMatch = Regex(
-                                                    """<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)</script>""",
-                                                    RegexOption.IGNORE_CASE
-                                                ).find(respHtml)
-                                                val jsonContent = nextDataMatch?.groupValues?.get(1)
-
-                                                if (!jsonContent.isNullOrBlank()) {
-                                                    try {
-                                                        val root =
-                                                            JsonParser.parseString(jsonContent).asJsonObject
-                                                        val entity = root.getAsJsonObject("props")
-                                                            ?.getAsJsonObject("pageProps")
-                                                            ?.getAsJsonObject("state")
-                                                            ?.getAsJsonObject("data")
-                                                            ?.getAsJsonObject("entity")
-
-                                                        if (entity != null) {
-                                                            val name = entity.get("name")?.asString
-                                                                ?: entity.get("title")?.asString
-                                                            if (!name.isNullOrBlank()) playlistTitle =
-                                                                name
-                                                            val trackArray =
-                                                                entity.getAsJsonArray("trackList")
-                                                            if (trackArray != null) {
-                                                                for (i in 0 until trackArray.size()) {
-                                                                    val tObj =
-                                                                        trackArray.get(i).asJsonObject
-                                                                    val tName =
-                                                                        tObj.get("title")?.asString
-                                                                            ?: tObj.get("name")?.asString
-                                                                            ?: ""
-                                                                    val tArtist =
-                                                                        tObj.get("subtitle")?.asString
-                                                                            ?: ""
-                                                                    if (tName.isNotBlank()) {
-                                                                        trackQueryList.add(
-                                                                            Pair(
-                                                                                tName,
-                                                                                tArtist
-                                                                            )
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    } catch (_: Exception) {
-                                                    }
-                                                }
-
-                                                if (trackQueryList.isEmpty()) {
-                                                    val pattern =
-                                                        Regex(""""title"\s*:\s*"([^"]+)"\s*,\s*"subtitle"\s*:\s*"([^"]+)"""")
-                                                    pattern.findAll(respHtml).forEach { match ->
-                                                        val tName = match.groupValues[1].trim()
-                                                        val tArtist = match.groupValues[2].trim()
-                                                        if (tName.isNotBlank() && trackQueryList.none { it.first == tName }) {
-                                                            trackQueryList.add(Pair(tName, tArtist))
-                                                        }
-                                                    }
+                                        if (trackQueryList.isEmpty()) {
+                                            val pattern =
+                                                Regex(""""title"\s*:\s*"([^"]+)"\s*,\s*"subtitle"\s*:\s*"([^"]+)"""")
+                                            pattern.findAll(respHtml).forEach { match ->
+                                                val tName = match.groupValues[1].trim()
+                                                val tArtist = match.groupValues[2].trim()
+                                                if (tName.isNotBlank() && trackQueryList.none { it.first == tName }) {
+                                                    trackQueryList.add(Pair(tName, tArtist))
                                                 }
                                             }
-                                        } catch (e: Exception) {
-                                            e.printStackTrace()
                                         }
                                     }
+                                } catch (e: Exception) {
+                                    e.printStackTrace()
+                                }
+                            }
 
-                                    if (trackQueryList.isNotEmpty()) {
-                                        val cappedTracks = trackQueryList.take(40)
-                                        val total = cappedTracks.size
-                                        var completedCount = 0
+                            if (trackQueryList.isNotEmpty()) {
+                                val cappedTracks = trackQueryList.take(40)
+                                val total = cappedTracks.size
+                                var completedCount = 0
 
-                                        cappedTracks.chunked(5).forEach { batch ->
-                                            val batchMatches = coroutineScope {
-                                                batch.map { (trackTitle, trackArtist) ->
-                                                    async(Dispatchers.IO) {
-                                                        saavnRepository.searchSongs("$trackTitle $trackArtist")
-                                                            .firstOrNull()
-                                                    }
-                                                }.awaitAll().filterNotNull()
+                                cappedTracks.chunked(5).forEach { batch ->
+                                    val batchMatches = coroutineScope {
+                                        batch.map { (trackTitle, trackArtist) ->
+                                            async(Dispatchers.IO) {
+                                                saavnRepository.searchSongs("$trackTitle $trackArtist")
+                                                    .firstOrNull()
                                             }
-                                            resolvedSongs.addAll(batchMatches)
-                                            completedCount =
-                                                (completedCount + batch.size).coerceAtMost(total)
-                                            val lastTitleInBatch =
-                                                batch.lastOrNull()?.first.orEmpty()
-                                            withContext(Dispatchers.Main) {
-                                                importProgress =
-                                                    0.1f + ((completedCount.toFloat() / total.toFloat()) * 0.85f)
-                                                importStatus =
-                                                    "Resolved $completedCount/$total: $lastTitleInBatch"
-                                            }
-                                        }
-                                    } else {
-                                        playlistTitle =
-                                            if (targetUrl.length > 25) "Imported Playlist" else targetUrl.replaceFirstChar { it.uppercase() }
-                                        resolvedSongs.addAll(
-                                            saavnRepository.searchSongs(
-                                                playlistTitle
-                                            )
-                                        )
+                                        }.awaitAll().filterNotNull()
                                     }
-
-                                    val finalCover = playlistCover.ifBlank {
-                                        resolvedSongs.firstOrNull()?.thumbnailUrl
-                                            ?: PRESET_COVERS[0]
-                                    }
-
+                                    resolvedSongs.addAll(batchMatches)
+                                    completedCount =
+                                        (completedCount + batch.size).coerceAtMost(total)
+                                    val lastTitleInBatch =
+                                        batch.lastOrNull()?.first.orEmpty()
                                     withContext(Dispatchers.Main) {
-                                        userPlaylists.add(
-                                            0,
-                                            UserPlaylist(
-                                                name = playlistTitle,
-                                                coverUrl = finalCover,
-                                                songs = resolvedSongs
-                                            )
-                                        )
-                                        persistUserPlaylists()
-                                        isImporting = false
-                                        showImportSheet = false
-                                    }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().height(52.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD54F)),
-                            shape = RoundedCornerShape(14.dp),
-                            enabled = linkOrName.isNotBlank() && !isImporting
-                        ) {
-                            Text(
-                                "IMPORT PLAYLIST",
-                                color = VoidBlack,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (showUpdateSheetState) {
-                val updateSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                ModalBottomSheet(
-                    onDismissRequest = { showUpdateSheetState = false },
-                    sheetState = updateSheetState,
-                    containerColor = DeepSurface
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth().fillMaxHeight(0.9f).padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        AnimatedContent(
-                            targetState = isCheckingUpdate to (updateVersion != null),
-                            label = "update_anim"
-                        ) { (checking, hasUpdate) ->
-                            if (checking) {
-                                Column(
-                                    Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.Center,
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = MeloAccent,
-                                        strokeWidth = 3.dp,
-                                        modifier = Modifier.size(60.dp)
-                                    )
-                                    Spacer(Modifier.height(24.dp))
-                                    Text(
-                                        "Contacting Core...",
-                                        color = TextPure,
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            } else if (hasUpdate) {
-                                Column(
-                                    Modifier.fillMaxSize(),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Box(
-                                        Modifier.size(72.dp).clip(CircleShape)
-                                            .background(Color(0xFF00E5FF).copy(alpha = 0.15f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.NewReleases,
-                                            contentDescription = null,
-                                            tint = Color(0xFF00E5FF),
-                                            modifier = Modifier.size(42.dp)
-                                        )
-                                    }
-                                    Spacer(Modifier.height(18.dp))
-                                    Text(
-                                        "Update Available",
-                                        fontSize = 28.sp,
-                                        color = TextPure,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Serif
-                                    )
-                                    Text(
-                                        "Release $updateVersion",
-                                        fontSize = 16.sp,
-                                        color = Color(0xFF00E5FF),
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Spacer(Modifier.height(20.dp))
-                                    Box(
-                                        Modifier.weight(1f).fillMaxWidth()
-                                            .clip(RoundedCornerShape(18.dp)).background(VoidBlack)
-                                            .padding(20.dp)
-                                    ) {
-                                        Text(
-                                            updateNotes,
-                                            color = TextMuted,
-                                            fontSize = 14.sp,
-                                            lineHeight = 22.sp
-                                        )
-                                    }
-                                    Spacer(Modifier.height(24.dp))
-                                    Button(
-                                        onClick = {
-                                            downloadAndInstallUpdate()
-                                            showUpdateSheetState = false
-                                        },
-                                        modifier = Modifier.fillMaxWidth().height(56.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(
-                                                0xFF00E5FF
-                                            )
-                                        ),
-                                        shape = RoundedCornerShape(18.dp)
-                                    ) {
-                                        Text(
-                                            "DOWNLOAD & AUTO-INSTALL",
-                                            color = VoidBlack,
-                                            fontWeight = FontWeight.Black
-                                        )
+                                        importProgress =
+                                            0.1f + ((completedCount.toFloat() / total.toFloat()) * 0.85f)
+                                        importStatus =
+                                            "Resolved $completedCount/$total: $lastTitleInBatch"
                                     }
                                 }
                             } else {
-                                Column(
-                                    Modifier.fillMaxSize(),
-                                    verticalArrangement = Arrangement.Center,
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Box(
-                                        Modifier.size(76.dp).clip(CircleShape)
-                                            .background(Color(0xFF00E676).copy(alpha = 0.15f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.CheckCircle,
-                                            contentDescription = null,
-                                            tint = Color(0xFF00E676),
-                                            modifier = Modifier.size(44.dp)
-                                        )
-                                    }
-                                    Spacer(Modifier.height(18.dp))
-                                    Text(
-                                        "Up to Date",
-                                        fontSize = 28.sp,
-                                        color = TextPure,
-                                        fontFamily = FontFamily.Serif,
-                                        fontStyle = FontStyle.Italic
+                                playlistTitle =
+                                    if (targetUrl.length > 25) "Imported Playlist" else targetUrl.replaceFirstChar { it.uppercase() }
+                                resolvedSongs.addAll(
+                                    saavnRepository.searchSongs(
+                                        playlistTitle
                                     )
-                                    Text(
-                                        "Melo $currentAppVersionName is the newest release",
-                                        fontSize = 14.sp,
-                                        color = TextMuted
+                                )
+                            }
+
+                            val finalCover = playlistCover.ifBlank {
+                                resolvedSongs.firstOrNull()?.thumbnailUrl
+                                    ?: PRESET_COVERS[0]
+                            }
+
+                            withContext(Dispatchers.Main) {
+                                userPlaylists.add(
+                                    0,
+                                    UserPlaylist(
+                                        name = playlistTitle,
+                                        coverUrl = finalCover,
+                                        songs = resolvedSongs
                                     )
-                                }
+                                )
+                                persistUserPlaylists()
+                                isImporting = false
+                                showImportSheet = false
                             }
                         }
                     }
-                }
+                )
             }
         }
     }
@@ -2839,48 +3031,89 @@ class MainActivity : ComponentActivity() {
                 val result = (loader.execute(request) as? SuccessResult)?.drawable
                 val bitmap = (result as? BitmapDrawable)?.bitmap
                 if (bitmap != null) {
-                    var bestColor1 = android.graphics.Color.DKGRAY
-                    var bestColor2 = android.graphics.Color.parseColor("#00E5FF")
-                    var highestScore1 = -1f
-                    var highestScore2 = -1f
-                    val hsv = FloatArray(3)
+                    data class ColorSample(val color: Int, val hsv: FloatArray, val weight: Float)
+                    val samples = ArrayList<ColorSample>()
                     val stepX = (bitmap.width / 12).coerceAtLeast(1)
                     val stepY = (bitmap.height / 12).coerceAtLeast(1)
 
                     for (x in 0 until bitmap.width step stepX) {
                         for (y in 0 until bitmap.height step stepY) {
                             val pixel = bitmap.getPixel(x, y)
+                            val hsv = FloatArray(3)
                             android.graphics.Color.colorToHSV(pixel, hsv)
-                            val sat = hsv[1]
-                            val value = hsv[2]
-                            if (sat > 0.15f && value > 0.15f) {
-                                val score = sat * 2.2f + (1.0f - abs(value - 0.65f))
-                                if (score > highestScore1) {
-                                    highestScore2 = highestScore1
-                                    bestColor2 = bestColor1
-                                    highestScore1 = score
-                                    bestColor1 = pixel
-                                } else if (score > highestScore2 && abs(pixel - bestColor1) > 50000) {
-                                    highestScore2 = score
-                                    bestColor2 = pixel
-                                }
+                            if (hsv[1] > 0.12f && hsv[2] > 0.12f) {
+                                samples += ColorSample(
+                                    color = pixel,
+                                    hsv = hsv,
+                                    weight = 0.35f + 0.65f * hsv[1]
+                                )
                             }
                         }
                     }
-                    if (highestScore1 == -1f) bestColor1 =
-                        bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
-                    if (highestScore2 == -1f) bestColor2 =
-                        android.graphics.Color.parseColor("#00E5FF")
 
-                    android.graphics.Color.colorToHSV(bestColor1, hsv)
-                    if (hsv[2] < 0.60f) hsv[2] = 0.70f
-                    if (hsv[1] < 0.45f) hsv[1] = 0.60f
-                    val boosted1 = Color(android.graphics.Color.HSVToColor(hsv))
+                    fun hueDistance(first: Float, second: Float): Float {
+                        val difference = abs(first - second)
+                        return minOf(difference, 360f - difference)
+                    }
 
-                    android.graphics.Color.colorToHSV(bestColor2, hsv)
-                    if (hsv[2] < 0.60f) hsv[2] = 0.70f
-                    if (hsv[1] < 0.45f) hsv[1] = 0.60f
-                    val boosted2 = Color(android.graphics.Color.HSVToColor(hsv))
+                    fun hueScore(centerHue: Float): Float = samples.sumOf { sample ->
+                        val distance = hueDistance(centerHue, sample.hsv[0])
+                        if (distance <= 22f) {
+                            (sample.weight * (1f - distance / 44f)).toDouble()
+                        } else {
+                            0.0
+                        }
+                    }.toFloat()
+
+                    val primaryHue = samples.maxByOrNull { hueScore(it.hsv[0]) }?.hsv?.get(0)
+                    val secondaryHue = primaryHue?.let { primary ->
+                        val primaryScore = hueScore(primary)
+                        val secondary = samples.asSequence()
+                            .filter { hueDistance(primary, it.hsv[0]) >= 40f }
+                            .maxByOrNull { hueScore(it.hsv[0]) }
+                        secondary?.hsv?.get(0)?.takeIf {
+                            hueScore(it) >= primaryScore * 0.15f
+                        }
+                    }
+
+                    fun representativeColor(centerHue: Float?): Int {
+                        if (centerHue == null) {
+                            return bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
+                        }
+                        var red = 0.0
+                        var green = 0.0
+                        var blue = 0.0
+                        var totalWeight = 0.0
+                        samples.forEach { sample ->
+                            val distance = hueDistance(centerHue, sample.hsv[0])
+                            if (distance <= 22f) {
+                                val weight = sample.weight * (1f - distance / 44f)
+                                red += android.graphics.Color.red(sample.color) * weight
+                                green += android.graphics.Color.green(sample.color) * weight
+                                blue += android.graphics.Color.blue(sample.color) * weight
+                                totalWeight += weight
+                            }
+                        }
+                        if (totalWeight == 0.0) {
+                            return bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
+                        }
+                        return android.graphics.Color.rgb(
+                            (red / totalWeight).toInt(),
+                            (green / totalWeight).toInt(),
+                            (blue / totalWeight).toInt()
+                        )
+                    }
+
+                    fun boost(color: Int): Color {
+                        val hsv = FloatArray(3)
+                        android.graphics.Color.colorToHSV(color, hsv)
+                        if (hsv[1] > 0.12f) hsv[1] = hsv[1].coerceAtLeast(0.82f)
+                        hsv[2] = hsv[2].coerceAtLeast(0.78f)
+                        return Color(android.graphics.Color.HSVToColor(hsv))
+                    }
+
+                    val boosted1 = boost(representativeColor(primaryHue))
+                    val boosted2 = boost(representativeColor(secondaryHue ?: primaryHue))
 
                     artworkPaletteCache.put(imageUrl, boosted1 to boosted2)
                     Triple(boosted1, boosted2, bitmap)
@@ -3277,7 +3510,6 @@ class MainActivity : ComponentActivity() {
                                     .size(44.dp)
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.12f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                             ) {
                                 Icon(
                                     Icons.Rounded.AccountCircle,
@@ -3318,69 +3550,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                item {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        listOf(
-                            Triple("Chill", Icons.Rounded.AcUnit, Color(0xFF00E5FF)),
-                            Triple("Focus", Icons.Rounded.LensBlur, Color(0xFF9B51E0)),
-                            Triple("Workout", Icons.Rounded.FitnessCenter, Color(0xFFFF5252)),
-                            Triple("Party", Icons.Rounded.Celebration, Color(0xFFFFD54F)),
-                            Triple("Sad", Icons.Rounded.WaterDrop, Color(0xFF64B5F6))
-                        ).forEach { (label, icon, color) ->
-                            val queryTarget = when (label) {
-                                "Chill" -> "Lofi Chill Hindi"
-                                "Focus" -> "Instrumental Focus"
-                                "Workout" -> "Workout Gym Motivation"
-                                "Party" -> "Bollywood Party Club Hits"
-                                else -> "Sad Emotional Hindi"
-                            }
-                            val isSelected = cachedHomeFilter == queryTarget
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Box(
-                                    Modifier
-                                        .size(56.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isSelected) color else Color.White.copy(
-                                                alpha = 0.10f
-                                            )
-                                        )
-                                        .border(
-                                            1.dp,
-                                            if (isSelected) color else Color.White.copy(alpha = 0.16f),
-                                            CircleShape
-                                        )
-                                        .clickable {
-                                            if (isSelected) {
-                                                cachedHomeFilter = null
-                                            } else {
-                                                cachedHomeFilter = queryTarget
-                                                launchMoodOrMixRadio(queryTarget, label)
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        icon,
-                                        contentDescription = null,
-                                        tint = if (isSelected) VoidBlack else color
-                                    )
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    label,
-                                    fontSize = 11.sp,
-                                    color = if (isSelected) TextPure else TextMuted,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(28.dp))
-                }
 
                 item {
                     AnimatedContent(
@@ -3447,11 +3616,6 @@ class MainActivity : ComponentActivity() {
                                                             .height(56.dp)
                                                             .clip(RoundedCornerShape(12.dp))
                                                             .background(Color(0x24FFFFFF))
-                                                            .border(
-                                                                1.dp,
-                                                                Color(0x18FFFFFF),
-                                                                RoundedCornerShape(12.dp)
-                                                            )
                                                             .combinedClickable(
                                                                 onClick = {
                                                                     onPlay(
@@ -3542,11 +3706,6 @@ class MainActivity : ComponentActivity() {
                                                 .height(195.dp)
                                                 .clip(RoundedCornerShape(22.dp))
                                                 .background(Brush.linearGradient(mix.colors))
-                                                .border(
-                                                    1.dp,
-                                                    Color.White.copy(alpha = 0.18f),
-                                                    RoundedCornerShape(22.dp)
-                                                )
                                                 .clickable {
                                                     launchMoodOrMixRadio(mix.query, mix.title)
                                                 }
@@ -3623,19 +3782,6 @@ class MainActivity : ComponentActivity() {
                                                     )
                                                 )
                                             )
-                                            .border(
-                                                BorderStroke(
-                                                    1.dp,
-                                                    Brush.verticalGradient(
-                                                        listOf(
-                                                            Color(0xFFFFD700).copy(
-                                                                alpha = 0.5f
-                                                            ), Color.Transparent
-                                                        )
-                                                    )
-                                                ),
-                                                RoundedCornerShape(26.dp)
-                                            )
                                             .padding(vertical = 22.dp)
                                     ) {
                                         Column {
@@ -3670,12 +3816,6 @@ class MainActivity : ComponentActivity() {
                                                         )
                                                     )
                                                 }
-                                                Icon(
-                                                    Icons.Rounded.AutoAwesome,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFFFFD700),
-                                                    modifier = Modifier.size(24.dp)
-                                                )
                                             }
                                             Spacer(Modifier.height(16.dp))
                                             LazyRow(
@@ -3704,11 +3844,6 @@ class MainActivity : ComponentActivity() {
                                                             contentScale = ContentScale.Crop,
                                                             modifier = Modifier.size(120.dp)
                                                                 .clip(RoundedCornerShape(18.dp))
-                                                                .border(
-                                                                    1.dp,
-                                                                    Color(0xFFFFD700).copy(alpha = 0.3f),
-                                                                    RoundedCornerShape(18.dp)
-                                                                )
                                                         )
                                                         Spacer(Modifier.height(8.dp))
                                                         Text(
@@ -3788,7 +3923,6 @@ class MainActivity : ComponentActivity() {
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.size(105.dp)
                                                         .clip(CircleShape)
-                                                        .border(1.5.dp, GlassSurface, CircleShape)
                                                 )
                                                 Spacer(Modifier.height(10.dp))
                                                 Text(
@@ -4027,10 +4161,11 @@ class MainActivity : ComponentActivity() {
         val tag: String,
         val title: String,
         val subtitle: String,
-        val query: String,
+        val queries: List<String>,
         val colors: List<Color>,
         val icon: ImageVector,
-        val patternType: Int
+        val patternType: Int,
+        val excludeDevotional: Boolean = true
     )
 
     @Composable
@@ -4062,7 +4197,7 @@ class MainActivity : ComponentActivity() {
                     tag = "CYPHER",
                     title = "Desi Hip-Hop",
                     subtitle = "Seedhe Maut, KR\$NA, DIVINE",
-                    query = "Desi Hip Hop Rap Hits",
+                    queries = listOf("Seedhe Maut", "KRSNA Rap", "DIVINE Hip Hop"),
                     colors = listOf(Color(0xFF1E3C72), Color(0xFF0A1428)),
                     icon = Icons.Rounded.GraphicEq,
                     patternType = 1
@@ -4071,7 +4206,7 @@ class MainActivity : ComponentActivity() {
                     tag = "TURBO",
                     title = "Punjabi Wave",
                     subtitle = "Karan Aujla, Diljit, Shubh",
-                    query = "Punjabi Chartbusters Hits",
+                    queries = listOf("Karan Aujla", "Diljit Dosanjh", "Shubh"),
                     colors = listOf(Color(0xFF880E4F), Color(0xFF260517)),
                     icon = Icons.Rounded.Bolt,
                     patternType = 2
@@ -4080,7 +4215,7 @@ class MainActivity : ComponentActivity() {
                     tag = "AESTHETIC",
                     title = "Midnight Lo-Fi",
                     subtitle = "Slowed, reverb & rain",
-                    query = "Bollywood Lofi Slowed Reverb",
+                    queries = listOf("Arijit Singh Lofi", "Hindi Lofi", "Bollywood Lofi"),
                     colors = listOf(Color(0xFF4A148C), Color(0xFF140726)),
                     icon = Icons.Rounded.NightlightRound,
                     patternType = 3
@@ -4089,7 +4224,7 @@ class MainActivity : ComponentActivity() {
                     tag = "HEARTBEAT",
                     title = "Bollywood Romance",
                     subtitle = "Arijit Singh, Atif, Pritam",
-                    query = "Romantic Hindi Love Songs",
+                    queries = listOf("Arijit Singh Love", "Atif Aslam Romantic", "Pritam Love"),
                     colors = listOf(Color(0xFFB71C1C), Color(0xFF2B0707)),
                     icon = Icons.Rounded.Favorite,
                     patternType = 1
@@ -4098,7 +4233,7 @@ class MainActivity : ComponentActivity() {
                     tag = "UNPLUGGED",
                     title = "Indie & Acoustic",
                     subtitle = "Anuv Jain, Prateek Kuhad",
-                    query = "Indie Hindi Acoustic Chill",
+                    queries = listOf("Anuv Jain", "Prateek Kuhad", "When Chai Met Toast"),
                     colors = listOf(Color(0xFF00695C), Color(0xFF041F1B)),
                     icon = Icons.Rounded.Spa,
                     patternType = 2
@@ -4107,7 +4242,7 @@ class MainActivity : ComponentActivity() {
                     tag = "ADRENALINE",
                     title = "Gym & Phonk",
                     subtitle = "Hard bass & rage energy",
-                    query = "Gym Phonk Workout Bass",
+                    queries = listOf("Kordhell Phonk", "DVRST Phonk", "Sidhu Moose Wala"),
                     colors = listOf(Color(0xFFE65100), Color(0xFF290F02)),
                     icon = Icons.Rounded.FitnessCenter,
                     patternType = 3
@@ -4116,7 +4251,7 @@ class MainActivity : ComponentActivity() {
                     tag = "TIMELESS",
                     title = "90s & 2000s Gold",
                     subtitle = "KK, Sonu Nigam, Shaan",
-                    query = "90s 2000s Bollywood Classics KK",
+                    queries = listOf("KK Bollywood Hits", "Sonu Nigam 90s", "Udit Narayan Hits"),
                     colors = listOf(Color(0xFF827717), Color(0xFF211E05)),
                     icon = Icons.Rounded.Album,
                     patternType = 1
@@ -4125,7 +4260,7 @@ class MainActivity : ComponentActivity() {
                     tag = "BILLBOARD",
                     title = "Global Pop & R&B",
                     subtitle = "The Weeknd, Drake, Dua Lipa",
-                    query = "The Weeknd Global English Hits",
+                    queries = listOf("The Weeknd", "Dua Lipa", "Drake Hits"),
                     colors = listOf(Color(0xFF0D47A1), Color(0xFF051530)),
                     icon = Icons.Rounded.Public,
                     patternType = 2
@@ -4134,16 +4269,17 @@ class MainActivity : ComponentActivity() {
                     tag = "DEVOTION",
                     title = "Sufi & Soul",
                     subtitle = "Nusrat, Rahat, Coke Studio",
-                    query = "Sufi Qawwali Coke Studio Hits",
+                    queries = listOf("Nusrat Fateh Ali Khan", "Rahat Fateh Ali Khan", "Coke Studio"),
                     colors = listOf(Color(0xFF3E2723), Color(0xFF140C0A)),
                     icon = Icons.Rounded.AutoAwesome,
-                    patternType = 3
+                    patternType = 3,
+                    excludeDevotional = false
                 ),
                 ExploreCategoryItem(
                     tag = "AFTERHOURS",
                     title = "Sad & Melancholy",
-                    subtitle = "Deeplate emotional echoes",
-                    query = "Sad Heartbreak Hindi Songs",
+                    subtitle = "Deep late emotional echoes",
+                    queries = listOf("Arijit Singh Sad", "B Praak Sad", "Darshan Raval Sad"),
                     colors = listOf(Color(0xFF263238), Color(0xFF0B0F12)),
                     icon = Icons.Rounded.WaterDrop,
                     patternType = 1
@@ -4152,7 +4288,7 @@ class MainActivity : ComponentActivity() {
                     tag = "EUPHORIA",
                     title = "Club & Party",
                     subtitle = "High-energy dance floor",
-                    query = "Bollywood Party Club Dance Hits",
+                    queries = listOf("Badshah Party", "Yo Yo Honey Singh", "Neha Kakkar Dance"),
                     colors = listOf(Color(0xFF6A1B9A), Color(0xFF1B0629)),
                     icon = Icons.Rounded.Celebration,
                     patternType = 2
@@ -4161,7 +4297,7 @@ class MainActivity : ComponentActivity() {
                     tag = "DEEP WORK",
                     title = "Instrumental Focus",
                     subtitle = "Ambient piano & study flow",
-                    query = "Instrumental Study Focus Ambient",
+                    queries = listOf("Yiruma Piano", "Ludovico Einaudi", "A.R. Rahman Instrumental"),
                     colors = listOf(Color(0xFF006064), Color(0xFF031B1C)),
                     icon = Icons.Rounded.LensBlur,
                     patternType = 3
@@ -4188,7 +4324,9 @@ class MainActivity : ComponentActivity() {
             focusManager.clearFocus()
         }
 
-        LaunchedEffect(query) {
+        var realmRefreshNonce by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(query, realmRefreshNonce) {
             val trimmed = query.trim()
             if (trimmed.length < 2) {
                 results = emptyList()
@@ -4197,7 +4335,12 @@ class MainActivity : ComponentActivity() {
             }
             isSearching = true
             delay(280)
-            val fetched = repo.searchSongs(trimmed)
+            val matchedRealm = categories.firstOrNull { it.title.equals(trimmed, ignoreCase = true) }
+            val fetched = if (matchedRealm != null) {
+                repo.searchRealmSongs(matchedRealm.queries, matchedRealm.excludeDevotional)
+            } else {
+                repo.searchSongs(trimmed)
+            }
             results = fetched
             isSearching = false
         }
@@ -4254,14 +4397,6 @@ class MainActivity : ComponentActivity() {
                 }
 
                 // Clean, Zero-Glow Architectural Search Bar with Instant Cursor Support
-                val borderTint by animateColorAsState(
-                    targetValue = if (isFocused) Color(0xFFFFCD01).copy(alpha = 0.75f) else Color(
-                        0xFF23232C
-                    ),
-                    animationSpec = tween(200),
-                    label = "search_border"
-                )
-
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -4269,7 +4404,6 @@ class MainActivity : ComponentActivity() {
                         .height(52.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color(0xFF121217))
-                        .border(1.dp, borderTint, RoundedCornerShape(16.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -4398,11 +4532,6 @@ class MainActivity : ComponentActivity() {
                             Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (active) Color(0xFFFFCD01) else Color(0xFF14141A))
-                                .border(
-                                    1.dp,
-                                    if (active) Color(0xFFFFCD01) else Color(0xFF23232C),
-                                    RoundedCornerShape(12.dp)
-                                )
                                 .clickable {
                                     query = if (active) "" else tag
                                     if (!active) saveSearchQuery(tag)
@@ -4471,11 +4600,6 @@ class MainActivity : ComponentActivity() {
                                                 Modifier
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .background(Color(0xFF121217))
-                                                    .border(
-                                                        1.dp,
-                                                        Color(0xFF23232C),
-                                                        RoundedCornerShape(10.dp)
-                                                    )
                                                     .clickable {
                                                         query = recent
                                                         focusManager.clearFocus()
@@ -4526,7 +4650,8 @@ class MainActivity : ComponentActivity() {
                                             modifier = Modifier.weight(1f),
                                             item = cat,
                                             onClick = {
-                                                query = cat.query
+                                                query = cat.title
+                                                realmRefreshNonce++
                                                 saveSearchQuery(cat.title)
                                                 focusManager.clearFocus()
                                             }
@@ -4603,11 +4728,6 @@ class MainActivity : ComponentActivity() {
                                             .padding(vertical = 4.dp)
                                             .clip(RoundedCornerShape(16.dp))
                                             .background(Color(0xFF111116))
-                                            .border(
-                                                1.dp,
-                                                Color(0xFF1F1F27),
-                                                RoundedCornerShape(16.dp)
-                                            )
                                             .combinedClickable(
                                                 onClick = { onPlaySongTap(song) },
                                                 onLongClick = { onSongOptions(song) }
@@ -4757,13 +4877,6 @@ class MainActivity : ComponentActivity() {
                                                     SolidColor(Color(0xFF121217))
                                                 }
                                             )
-                                            .border(
-                                                1.dp,
-                                                if (isBestMatch) Color(0xFFFFCD01).copy(alpha = 0.45f) else Color(
-                                                    0xFF22222A
-                                                ),
-                                                RoundedCornerShape(18.dp)
-                                            )
                                             .combinedClickable(
                                                 onClick = {
                                                     saveSearchQuery(query)
@@ -4857,7 +4970,6 @@ class MainActivity : ComponentActivity() {
                 .height(104.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Brush.linearGradient(item.colors))
-                .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(18.dp))
                 .clickable { onClick() }
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -4960,7 +5072,7 @@ class MainActivity : ComponentActivity() {
     ) {
         var filterQuery by remember { mutableStateOf("") }
         val filteredPlaylists = remember(playlists.toList(), filterQuery) {
-            if (filterQuery.isBlank()) playlists
+            if (filterQuery.isBlank()) playlists.toList()
             else playlists.filter { it.name.contains(filterQuery.trim(), ignoreCase = true) }
         }
 
@@ -5031,7 +5143,6 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(20.dp))
                             .background(Color(0x14FFFFFF))
-                            .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(20.dp))
                             .padding(vertical = 14.dp, horizontal = 18.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
@@ -5148,7 +5259,6 @@ class MainActivity : ComponentActivity() {
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(DeepSurface)
-                                .border(1.dp, GlassSurface, RoundedCornerShape(16.dp))
                                 .padding(horizontal = 14.dp, vertical = 11.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5198,7 +5308,6 @@ class MainActivity : ComponentActivity() {
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(24.dp))
                                 .background(DeepSurface)
-                                .border(1.dp, GlassSurface, RoundedCornerShape(24.dp))
                                 .padding(28.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -5243,11 +5352,10 @@ class MainActivity : ComponentActivity() {
                                             fontSize = 12.sp
                                         )
                                     }
-                                    OutlinedButton(
+                                    Button(
                                         onClick = onImportPlaylist,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            Color(0xFF00E5FF).copy(alpha = 0.6f)
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFF00E5FF).copy(alpha = 0.14f)
                                         ),
                                         shape = RoundedCornerShape(12.dp)
                                     ) {
@@ -5335,13 +5443,6 @@ class MainActivity : ComponentActivity() {
                         )
                     )
                 )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.horizontalGradient(
-                        listOf(accentColor.copy(alpha = 0.45f), Color.White.copy(alpha = 0.08f))
-                    ),
-                    shape = RoundedCornerShape(22.dp)
-                )
                 .clickable { onClick() }
                 .padding(horizontal = 18.dp, vertical = 18.dp)
         ) {
@@ -5403,7 +5504,6 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .size(30.dp)
                                         .clip(CircleShape)
-                                        .border(1.5.dp, Color(0xFF170B16), CircleShape)
                                 )
                             }
                         }
@@ -5461,7 +5561,6 @@ class MainActivity : ComponentActivity() {
                 .height(132.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(Brush.linearGradient(gradientColors))
-                .border(1.dp, accentColor.copy(alpha = 0.28f), RoundedCornerShape(22.dp))
                 .clickable { onClick() }
                 .padding(16.dp)
         ) {
@@ -5538,7 +5637,6 @@ class MainActivity : ComponentActivity() {
                 .aspectRatio(0.92f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(DeepSurface)
-                .border(1.dp, GlassSurface, RoundedCornerShape(22.dp))
                 .clickable { onClick() }
         ) {
             // If playlist has 4+ songs and uses a default cover, show a 2x2 Mosaic Grid!
@@ -5653,15 +5751,15 @@ class MainActivity : ComponentActivity() {
         var showLogoutDialog by remember { mutableStateOf(false) }
         var showEditNameDialog by remember { mutableStateOf(false) }
         var showClearDownloadsDialog by remember { mutableStateOf(false) }
-        var showSonicStudioSheet by remember { mutableStateOf(false) }
+        var showSleepTimerSheet by remember { mutableStateOf(false) }
         var tempName by remember(userProfileName) { mutableStateOf(userProfileName.orEmpty()) }
         var isSyncingNow by remember { mutableStateOf(false) }
-        val fxState by audioEffects.state.collectAsState()
+        val sleepState by sleepTimer.state.collectAsState()
 
         var streamingQuality by remember {
             mutableStateOf(
-                prefs.getString("pref_streaming_quality", "320 kbps (Extreme)")
-                    ?: "320 kbps (Extreme)"
+                prefs.getString("pref_streaming_quality", "Data Saver")
+                    ?: "Data Saver"
             )
         }
         var autoRadioEnabled by remember {
@@ -5786,7 +5884,6 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(24.dp))
                             .background(cardSurface)
-                            .border(1.dp, cardBorder, RoundedCornerShape(24.dp))
                             .padding(vertical = 22.dp, horizontal = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -5798,8 +5895,7 @@ class MainActivity : ComponentActivity() {
                                     Brush.linearGradient(
                                         listOf(meloGold, Color(0xFFFF9100))
                                     )
-                                )
-                                .border(2.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -5896,7 +5992,6 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(cardSurface)
-                            .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
                     ) {
                         if (supabaseSync.isLoggedIn) {
                             ProfileSettingRow(
@@ -5954,14 +6049,17 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(cardSurface)
-                            .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
                     ) {
                         ProfileSettingRow(
-                            icon = Icons.Rounded.Equalizer,
-                            iconTint = meloGold,
-                            title = "Sonic DSP Studio & Sleep Timer",
-                            subtitle = if (fxState.isEnabled) "Active • ${fxState.activePresetName}" else "5-Band EQ, Sub-Bass & Sleep Timer",
-                            onClick = { showSonicStudioSheet = true }
+                            icon = Icons.Rounded.Bedtime,
+                            iconTint = Color(0xFF00E5FF),
+                            title = "Sleep Timer",
+                            subtitle = when {
+                                sleepState.remainingMs > 0L -> "Active • ${formatSleepTimerCountdown(sleepState.remainingMs)} left"
+                                sleepState.stopAfterCurrentTrack -> "Active • End of current track"
+                                else -> "Off"
+                            },
+                            onClick = { showSleepTimerSheet = true }
                         )
                         HorizontalDivider(
                             color = cardBorder,
@@ -5971,17 +6069,16 @@ class MainActivity : ComponentActivity() {
                             icon = Icons.Rounded.GraphicEq,
                             iconTint = meloGold,
                             title = "Audio Quality",
-                            subtitle = streamingQuality,
+                            subtitle = if (streamingQuality.contains("High", ignoreCase = true) || streamingQuality.contains("320")) "High (Max)" else "Data Saver (128 kbps)",
                             onClick = {
-                                val options = listOf(
-                                    "320 kbps (Extreme)",
-                                    "160 kbps (High)",
-                                    "96 kbps (Data Saver)"
-                                )
-                                val next =
-                                    options[(options.indexOf(streamingQuality) + 1) % options.size]
+                                val next = if (streamingQuality.contains("High", ignoreCase = true) || streamingQuality.contains("320")) {
+                                    "Data Saver"
+                                } else {
+                                    "High"
+                                }
                                 streamingQuality = next
                                 prefs.edit().putString("pref_streaming_quality", next).apply()
+                                preResolvedStreamUrls.clear()
                             }
                         )
                         HorizontalDivider(
@@ -6033,7 +6130,6 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(cardSurface)
-                            .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
                     ) {
                         ProfileSettingRow(
                             icon = Icons.Rounded.CleaningServices,
@@ -6096,11 +6192,6 @@ class MainActivity : ComponentActivity() {
                                 .height(50.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(MeloAccent.copy(alpha = 0.12f))
-                                .border(
-                                    1.dp,
-                                    MeloAccent.copy(alpha = 0.40f),
-                                    RoundedCornerShape(14.dp)
-                                )
                                 .clickable { showLogoutDialog = true },
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
@@ -6162,7 +6253,6 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(VoidBlack, RoundedCornerShape(12.dp))
-                                .border(1.dp, cardBorder, RoundedCornerShape(12.dp))
                                 .padding(14.dp)
                         )
                     },
@@ -6257,15 +6347,14 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            if (showSonicStudioSheet) {
-                SonicStudioModalSheet(
-                    audioEffects = audioEffects,
-                    onDismiss = { showSonicStudioSheet = false },
+            if (showSleepTimerSheet) {
+                SleepTimerModalSheet(
+                    sleepTimer = sleepTimer,
+                    onDismiss = { showSleepTimerSheet = false },
+                    onVolumeChange = { player.setVolume(it) },
                     onTriggerSleepPause = {
                         userPausedManually = true
-                        if (player.state.value.isPlaying) {
-                            player.togglePlayPause()
-                        }
+                        player.pause()
                     }
                 )
             }
@@ -6614,7 +6703,6 @@ class MainActivity : ComponentActivity() {
                             .height(50.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFF16161C))
-                            .border(1.dp, fieldBorder, RoundedCornerShape(12.dp))
                             .clickable {
                                 runCatching {
                                     val oauthUrl = supabaseSync.getGoogleOAuthUrl()
@@ -6956,11 +7044,6 @@ class MainActivity : ComponentActivity() {
                     .height(48.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(fieldSurface)
-                    .border(
-                        width = 1.dp,
-                        color = if (isFocused) accentColor.copy(alpha = 0.85f) else fieldBorder,
-                        shape = RoundedCornerShape(12.dp)
-                    )
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
@@ -7107,7 +7190,6 @@ class MainActivity : ComponentActivity() {
                     .size(190.dp)
                     .clip(RoundedCornerShape(28.dp))
                     .background(GlassSurface)
-                    .border(1.dp, GlassSurface, RoundedCornerShape(28.dp))
                     .align(Alignment.CenterHorizontally)
                     .clickable { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 contentAlignment = Alignment.Center
@@ -7139,7 +7221,6 @@ class MainActivity : ComponentActivity() {
                             .size(62.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(GlassSurface)
-                            .border(1.dp, Color(0xFFFFD54F), RoundedCornerShape(14.dp))
                             .clickable {
                                 photoPicker.launch(
                                     PickVisualMediaRequest(
@@ -7162,11 +7243,6 @@ class MainActivity : ComponentActivity() {
                         Modifier
                             .size(62.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .border(
-                                2.dp,
-                                if (isChosen) Color(0xFFFFD54F) else Color.Transparent,
-                                RoundedCornerShape(14.dp)
-                            )
                             .clickable { selectedCoverUrl = preset }
                     ) {
                         AsyncImage(
@@ -7175,6 +7251,21 @@ class MainActivity : ComponentActivity() {
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
+                        if (isChosen) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.35f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = Color(0xFFFFD54F),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -7441,12 +7532,6 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(18.dp))
                         ListItem(
                             headlineContent = { Text("Edit Playlist", color = TextPure) },
-                            supportingContent = {
-                                Text(
-                                    "Change name and cover image",
-                                    color = TextMuted
-                                )
-                            },
                             leadingContent = {
                                 Icon(
                                     Icons.Rounded.Edit,
@@ -7464,12 +7549,6 @@ class MainActivity : ComponentActivity() {
                         )
                         ListItem(
                             headlineContent = { Text("Add Songs", color = TextPure) },
-                            supportingContent = {
-                                Text(
-                                    "Search and append tracks",
-                                    color = TextMuted
-                                )
-                            },
                             leadingContent = {
                                 Icon(
                                     Icons.Rounded.Add,
@@ -7488,12 +7567,6 @@ class MainActivity : ComponentActivity() {
                         if (playlist.songs.isNotEmpty()) {
                             ListItem(
                                 headlineContent = { Text("Remove Songs", color = TextPure) },
-                                supportingContent = {
-                                    Text(
-                                        "Select tracks to remove from collection",
-                                        color = TextMuted
-                                    )
-                                },
                                 leadingContent = {
                                     Icon(
                                         Icons.Rounded.PlaylistRemove,
@@ -7517,12 +7590,6 @@ class MainActivity : ComponentActivity() {
                                     fontWeight = FontWeight.Bold
                                 )
                             },
-                            supportingContent = {
-                                Text(
-                                    "Permanently remove this collection",
-                                    color = TextMuted
-                                )
-                            },
                             leadingContent = {
                                 Icon(
                                     Icons.Rounded.DeleteOutline,
@@ -7541,11 +7608,21 @@ class MainActivity : ComponentActivity() {
             }
 
             if (showEditSheet) {
+                val editSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(
                     onDismissRequest = { showEditSheet = false },
+                    sheetState = editSheetState,
                     containerColor = DeepSurface
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(24.dp).padding(bottom = 32.dp)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .navigationBarsPadding()
+                            .imePadding()
+                            .padding(horizontal = 24.dp)
+                            .padding(top = 8.dp, bottom = 28.dp)
+                    ) {
                         Text(
                             "Edit Playlist",
                             fontSize = 22.sp,
@@ -7609,11 +7686,6 @@ class MainActivity : ComponentActivity() {
                                     Modifier
                                         .size(50.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .border(
-                                            2.dp,
-                                            if (editCover == preset) Color(0xFFFFD54F) else Color.Transparent,
-                                            RoundedCornerShape(12.dp)
-                                        )
                                         .clickable { editCover = preset }
                                 ) {
                                     AsyncImage(
@@ -7622,6 +7694,21 @@ class MainActivity : ComponentActivity() {
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                    if (editCover == preset) {
+                                        Box(
+                                            Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black.copy(alpha = 0.35f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.CheckCircle,
+                                                contentDescription = "Selected",
+                                                tint = Color(0xFFFFD54F),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -7638,7 +7725,6 @@ class MainActivity : ComponentActivity() {
                             cursorBrush = SolidColor(Color(0xFFFFD54F)),
                             modifier = Modifier.fillMaxWidth()
                                 .background(VoidBlack, RoundedCornerShape(14.dp))
-                                .border(1.dp, GlassSurface, RoundedCornerShape(14.dp))
                                 .padding(14.dp)
                         )
                         Spacer(Modifier.height(20.dp))
@@ -7660,19 +7746,43 @@ class MainActivity : ComponentActivity() {
             }
 
             if (showAddSongsSheet) {
+                val addSongsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                val hasResults = searchSongResults.isNotEmpty()
+                val sheetHeightFraction by animateFloatAsState(
+                    targetValue = if (hasResults) 1f else 0.72f,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 320f),
+                    label = "add_songs_sheet_height"
+                )
+
                 LaunchedEffect(searchSongQuery) {
                     val q = searchSongQuery.trim()
                     if (q.length > 2) {
                         delay(300)
                         searchSongResults = repo.searchSongs(q)
+                    } else {
+                        searchSongResults = emptyList()
+                    }
+                }
+
+                LaunchedEffect(hasResults) {
+                    if (hasResults) {
+                        addSongsSheetState.expand()
                     }
                 }
 
                 ModalBottomSheet(
                     onDismissRequest = { showAddSongsSheet = false },
+                    sheetState = addSongsSheetState,
                     containerColor = DeepSurface
                 ) {
-                    Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(20.dp)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(sheetHeightFraction)
+                            .navigationBarsPadding()
+                            .imePadding()
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                    ) {
                         Text(
                             "Add Songs to Playlist",
                             fontSize = 22.sp,
@@ -7689,7 +7799,6 @@ class MainActivity : ComponentActivity() {
                             cursorBrush = SolidColor(Color(0xFF00E5FF)),
                             modifier = Modifier.fillMaxWidth()
                                 .background(VoidBlack, RoundedCornerShape(14.dp))
-                                .border(1.dp, GlassSurface, RoundedCornerShape(14.dp))
                                 .padding(14.dp),
                             decorationBox = { inner ->
                                 if (searchSongQuery.isEmpty()) Text(
@@ -7804,11 +7913,6 @@ class MainActivity : ComponentActivity() {
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(if (isSelected) Color(0x33FF5252) else VoidBlack)
-                                        .border(
-                                            1.dp,
-                                            if (isSelected) MeloAccent else Color.Transparent,
-                                            RoundedCornerShape(14.dp)
-                                        )
                                         .clickable {
                                             if (isSelected) selectedSongsToRemove.removeAll { it.id == song.id }
                                             else selectedSongsToRemove.add(song)
@@ -8006,11 +8110,6 @@ class MainActivity : ComponentActivity() {
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(bgColorTop.copy(alpha = 0.35f))
-                                    .border(
-                                        1.dp,
-                                        accentColor.copy(alpha = 0.30f),
-                                        RoundedCornerShape(18.dp)
-                                    )
                                     .clickable { onPlay(song, songs) }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -8137,11 +8236,6 @@ class MainActivity : ComponentActivity() {
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(emeraldTop.copy(alpha = 0.35f))
-                                    .border(
-                                        1.dp,
-                                        emeraldAccent.copy(alpha = 0.30f),
-                                        RoundedCornerShape(18.dp)
-                                    )
                                     .clickable { onPlay(song, songs) }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -8258,7 +8352,8 @@ class MainActivity : ComponentActivity() {
         var showQueue by remember { mutableStateOf(false) }
         var showPlaylistPicker by remember { mutableStateOf(false) }
         var showDetailsDialog by remember { mutableStateOf(false) }
-        var showSonicStudio by remember { mutableStateOf(false) }
+        var showSleepTimer by remember { mutableStateOf(false) }
+        val sleepState by sleepTimer.state.collectAsState()
 
         val isLyricsMode = activeTab == "Lyrics"
 
@@ -8273,12 +8368,12 @@ class MainActivity : ComponentActivity() {
             lyrics = repository.getSyncedLyrics(song)
         }
 
-        // Smooth transition progress (0f = Player, 1f = Lyrics) for coordinated spatial morphing
+        // Smooth, 100% interruptible transition progress (0f = Player, 1f = Lyrics)
         val lyricsTransitionProgress by animateFloatAsState(
             targetValue = if (isLyricsMode) 1f else 0f,
             animationSpec = spring(
-                dampingRatio = 0.82f,
-                stiffness = 300f
+                dampingRatio = 0.88f,
+                stiffness = 380f
             ),
             label = "lyrics_morph_progress"
         )
@@ -8373,82 +8468,76 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    // Floating Mini Header Pill that smoothly morphs in when viewing Lyrics
-                    AnimatedVisibility(
-                        visible = isLyricsMode,
-                        enter = fadeIn(tween(260, delayMillis = 50)) +
-                                slideInVertically(
-                                    initialOffsetY = { it / 2 },
-                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 340f)
-                                ) +
-                                scaleIn(
-                                    initialScale = 0.84f,
-                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 340f)
-                                ),
-                        exit = fadeOut(tween(150)) +
-                                slideOutVertically(
-                                    targetOffsetY = { it / 2 },
-                                    animationSpec = tween(170)
-                                ) +
-                                scaleOut(targetScale = 0.84f, animationSpec = tween(170)),
-                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.10f))
-                                .border(
-                                    1.dp,
-                                    Color.White.copy(alpha = 0.16f),
-                                    RoundedCornerShape(50)
-                                )
-                                .clickable { activeTab = "Player" }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AsyncImage(
-                                model = song.thumbnailUrl,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .border(1.dp, artworkColor.copy(alpha = 0.75f), CircleShape)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = song.title,
-                                    color = TextPure,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    modifier = Modifier.basicMarquee()
-                                )
-                                Text(
-                                    text = song.artist,
-                                    color = TextMuted,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                    // Floating Mini Header Pill driven by unified lyricsTransitionProgress (100% interruptible)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp)
+                            .graphicsLayer {
+                                val pillProgress = ((lyricsTransitionProgress - 0.25f) / 0.75f).coerceIn(0f, 1f)
+                                alpha = pillProgress
+                                translationY = (1f - lyricsTransitionProgress) * 14.dp.toPx()
+                                val s = lerp(0.88f, 1f, lyricsTransitionProgress)
+                                scaleX = s
+                                scaleY = s
                             }
-                            Spacer(Modifier.width(6.dp))
-                            Box(
+                    ) {
+                        if (lyricsTransitionProgress > 0.01f) {
+                            Row(
                                 modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(TextPure)
-                                    .clickable { onTogglePlay() },
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.10f))
+                                    .clickable(enabled = lyricsTransitionProgress > 0.5f) {
+                                        activeTab = "Player"
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                AsyncImage(
+                                    model = song.thumbnailUrl,
                                     contentDescription = null,
-                                    tint = VoidBlack,
-                                    modifier = Modifier.size(18.dp)
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
                                 )
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = song.title,
+                                        color = TextPure,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        modifier = Modifier.basicMarquee()
+                                    )
+                                    Text(
+                                        text = song.artist,
+                                        color = TextMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(TextPure)
+                                        .clickable(enabled = lyricsTransitionProgress > 0.5f) {
+                                            onTogglePlay()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        tint = VoidBlack,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -8471,97 +8560,46 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    AnimatedContent(
-                        targetState = activeTab,
-                        transitionSpec = {
-                            val toLyrics = targetState == "Lyrics"
-                            if (toLyrics) {
-                                (fadeIn(
-                                    tween(
-                                        340,
-                                        delayMillis = 45,
-                                        easing = FastOutSlowInEasing
-                                    )
-                                ) +
-                                        slideInVertically(
-                                            initialOffsetY = { h -> (h * 0.22f).toInt() },
-                                            animationSpec = spring(
-                                                dampingRatio = 0.82f,
-                                                stiffness = 300f
-                                            )
-                                        ) +
-                                        scaleIn(
-                                            initialScale = 0.90f,
-                                            transformOrigin = TransformOrigin(0.5f, 0.85f),
-                                            animationSpec = spring(
-                                                dampingRatio = 0.82f,
-                                                stiffness = 300f
-                                            )
-                                        )) togetherWith
-                                        (fadeOut(tween(240, easing = FastOutLinearInEasing)) +
-                                                slideOutVertically(
-                                                    targetOffsetY = { h -> -(h * 0.28f).toInt() },
-                                                    animationSpec = tween(
-                                                        300,
-                                                        easing = FastOutSlowInEasing
-                                                    )
-                                                ) +
-                                                scaleOut(
-                                                    targetScale = 0.48f,
-                                                    transformOrigin = TransformOrigin(0.5f, 0.08f),
-                                                    animationSpec = tween(
-                                                        300,
-                                                        easing = FastOutSlowInEasing
-                                                    )
-                                                ))
-                            } else {
-                                (fadeIn(
-                                    tween(
-                                        320,
-                                        delayMillis = 35,
-                                        easing = FastOutSlowInEasing
-                                    )
-                                ) +
-                                        slideInVertically(
-                                            initialOffsetY = { h -> -(h * 0.24f).toInt() },
-                                            animationSpec = spring(
-                                                dampingRatio = 0.78f,
-                                                stiffness = 300f
-                                            )
-                                        ) +
-                                        scaleIn(
-                                            initialScale = 0.54f,
-                                            transformOrigin = TransformOrigin(0.5f, 0.10f),
-                                            animationSpec = spring(
-                                                dampingRatio = 0.78f,
-                                                stiffness = 300f
-                                            )
-                                        )) togetherWith
-                                        (fadeOut(tween(220, easing = FastOutLinearInEasing)) +
-                                                slideOutVertically(
-                                                    targetOffsetY = { h -> (h * 0.20f).toInt() },
-                                                    animationSpec = tween(
-                                                        260,
-                                                        easing = FastOutSlowInEasing
-                                                    )
-                                                ) +
-                                                scaleOut(
-                                                    targetScale = 0.92f,
-                                                    transformOrigin = TransformOrigin(0.5f, 0.90f),
-                                                    animationSpec = tween(
-                                                        260,
-                                                        easing = FastOutSlowInEasing
-                                                    )
-                                                ))
-                            }.using(SizeTransform(clip = false))
-                        },
-                        label = "player_content"
-                    ) { tab ->
-                        if (tab == "Player") {
-                            Column(
-                                Modifier.fillMaxSize(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                    // LAYER A: Lyrics Viewport (GPU-only transform, 100% interruptible)
+                    if (lyricsTransitionProgress > 0.005f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = ((lyricsTransitionProgress - 0.12f) / 0.88f).coerceIn(0f, 1f)
+                                    translationY = (1f - lyricsTransitionProgress) * 34.dp.toPx()
+                                    val s = lerp(0.94f, 1f, lyricsTransitionProgress)
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                        ) {
+                            SyncedLyricsViewport(
+                                song = song,
+                                artworkColor = artworkColor,
+                                secondaryColor = secondaryColor,
+                                lyrics = lyrics,
+                                currentPositionProvider = currentPositionProvider,
+                                onSeek = onSeek
+                            )
+                        }
+                    }
+
+                    // LAYER B: Player Artwork + Controls (single fixed-height layout, zero weight thrashing)
+                    if (lyricsTransitionProgress < 0.995f) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = (1f - lyricsTransitionProgress * 1.55f).coerceIn(0f, 1f)
+                                    translationY = -lyricsTransitionProgress * 38.dp.toPx()
+                                    val s = lerp(1f, 0.90f, lyricsTransitionProgress)
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                        ) {
+                            Box(
+                                Modifier.weight(1f).fillMaxWidth(),
+                                contentAlignment = Alignment.Center
                             ) {
                                 val artScale by animateFloatAsState(
                                     targetValue = if (isPlaying) 1f else 0.88f,
@@ -8584,38 +8622,8 @@ class MainActivity : ComponentActivity() {
                                         )
                                 )
                             }
-                        } else {
-                            SyncedLyricsViewport(
-                                song = song,
-                                artworkColor = artworkColor,
-                                secondaryColor = secondaryColor,
-                                lyrics = lyrics,
-                                currentPositionProvider = currentPositionProvider,
-                                onSeek = onSeek
-                            )
-                        }
-                    }
-                }
 
-                // Smooth vertical spring expansion/collapse eliminates the 220dp layout jump
-                AnimatedVisibility(
-                    visible = activeTab == "Player",
-                    enter = expandVertically(
-                        expandFrom = Alignment.Top,
-                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 320f)
-                    ) + slideInVertically(
-                        initialOffsetY = { it / 2 },
-                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 320f)
-                    ) + fadeIn(tween(260)),
-                    exit = shrinkVertically(
-                        shrinkTowards = Alignment.Top,
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
-                    ) + slideOutVertically(
-                        targetOffsetY = { it / 2 },
-                        animationSpec = tween(220, easing = FastOutSlowInEasing)
-                    ) + fadeOut(tween(180))
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 18.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 18.dp)) {
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -8849,6 +8857,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                        }
+                    }
                 }
 
                 Box(
@@ -8915,32 +8925,42 @@ class MainActivity : ComponentActivity() {
             }
 
             if (showMenu) {
+                val menuSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(
                     onDismissRequest = { showMenu = false },
+                    sheetState = menuSheetState,
                     containerColor = DeepSurface
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(24.dp).padding(bottom = 32.dp)) {
-                        Text(
-                            "Sonic Controls",
-                            fontSize = 24.sp,
-                            color = TextPure,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Serif
-                        )
-                        Spacer(Modifier.height(18.dp))
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp)
+                            .padding(bottom = 32.dp)
+                    ) {
                         ListItem(
-                            headlineContent = { Text("Sonic DSP Studio & Sleep Timer", color = TextPure) },
+                            headlineContent = { Text("Sleep Timer", color = TextPure) },
+                            trailingContent = {
+                                if (sleepState.isActive) {
+                                    Text(
+                                        text = if (sleepState.remainingMs > 0L) formatSleepTimerCountdown(sleepState.remainingMs) else "End of track",
+                                        color = Color(0xFF00E5FF),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            },
                             leadingContent = {
                                 Icon(
-                                    Icons.Rounded.GraphicEq,
-                                    tint = Color(0xFFFFCD01),
+                                    Icons.Rounded.Bedtime,
+                                    tint = Color(0xFF00E5FF),
                                     contentDescription = null
                                 )
                             },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             modifier = Modifier.clickable {
                                 showMenu = false
-                                showSonicStudio = true
+                                showSleepTimer = true
                             }
                         )
                         ListItem(
@@ -9010,21 +9030,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (showSonicStudio) {
-                SonicStudioModalSheet(
-                    audioEffects = audioEffects,
-                    onDismiss = { showSonicStudio = false },
+            if (showSleepTimer) {
+                SleepTimerModalSheet(
+                    sleepTimer = sleepTimer,
+                    onDismiss = { showSleepTimer = false },
+                    onVolumeChange = { player.setVolume(it) },
                     onTriggerSleepPause = {
                         userPausedManually = true
-                        if (isPlaying) onTogglePlay()
+                        player.pause()
                     }
                 )
             }
 
             if (showDetailsDialog) {
                 val activeQuality = remember {
-                    prefs.getString("pref_streaming_quality", "320 kbps (Extreme)")
-                        ?: "320 kbps (Extreme)"
+                    val q = prefs.getString("pref_streaming_quality", "Data Saver") ?: "Data Saver"
+                    if (q.contains("High", ignoreCase = true) || q.contains("320")) "High (320 kbps)" else "Data Saver (128 kbps)"
                 }
                 ModalBottomSheet(
                     onDismissRequest = { showDetailsDialog = false },
@@ -9054,6 +9075,7 @@ class MainActivity : ComponentActivity() {
             }
 
             if (showPlaylistPicker) {
+                var duplicateTargetPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
                 ModalBottomSheet(
                     onDismissRequest = { showPlaylistPicker = false },
                     containerColor = DeepSurface
@@ -9099,13 +9121,73 @@ class MainActivity : ComponentActivity() {
                                     },
                                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                                     modifier = Modifier.clickable {
-                                        onAddToPlaylist(pl)
-                                        showPlaylistPicker = false
+                                        if (pl.songs.any { it.id == song.id }) {
+                                            duplicateTargetPlaylist = pl
+                                        } else {
+                                            onAddToPlaylist(pl)
+                                            showPlaylistPicker = false
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "Added to ${pl.name}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                     }
                                 )
                             }
                         }
                     }
+                }
+
+                duplicateTargetPlaylist?.let { dupPl ->
+                    AlertDialog(
+                        onDismissRequest = { duplicateTargetPlaylist = null },
+                        containerColor = DeepSurface,
+                        title = {
+                            Text(
+                                text = "Already in ${dupPl.name}",
+                                color = TextPure,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "\"${song.title}\" is already in this playlist. Would you like to replace it or skip?",
+                                color = TextMuted,
+                                fontSize = 14.sp
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    replaceSongInPlaylist(dupPl, song)
+                                    duplicateTargetPlaylist = null
+                                    showPlaylistPicker = false
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Replaced in ${dupPl.name}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            ) {
+                                Text(
+                                    "Replace",
+                                    color = Color(0xFFFFD54F),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    duplicateTargetPlaylist = null
+                                    showPlaylistPicker = false
+                                }
+                            ) {
+                                Text("Skip", color = TextMuted, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    )
                 }
             }
 
@@ -9196,11 +9278,6 @@ class MainActivity : ComponentActivity() {
                                         listOf(artworkColor.copy(alpha = 0.30f), Color(0x28FFFFFF))
                                     )
                                 )
-                                .border(
-                                    1.5.dp,
-                                    artworkColor.copy(alpha = 0.6f),
-                                    RoundedCornerShape(18.dp)
-                                )
                                 .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -9265,6 +9342,17 @@ class MainActivity : ComponentActivity() {
                                     accentColor = artworkColor,
                                     secondaryColor = secondaryColor,
                                     isLiked = likedSongsList.any { it.id == qSong.id },
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = spring(
+                                            dampingRatio = 0.78f,
+                                            stiffness = 340f
+                                        ),
+                                        placementSpec = spring(
+                                            dampingRatio = 0.54f,
+                                            stiffness = (420f - (idx * 28f)).coerceAtLeast(165f)
+                                        ),
+                                        fadeOutSpec = tween(150)
+                                    ),
                                     onSongClick = { onPlayQueueSong(qSong); showQueue = false },
                                     onLikeToggle = { toggleLikeSong(qSong) },
                                     onDismiss = { onRemoveFromQueue(qSong) }
@@ -9334,7 +9422,6 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(Color.White.copy(alpha = 0.08f))
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -9503,16 +9590,6 @@ class MainActivity : ComponentActivity() {
                                     end = Offset(900f, 1100f)
                                 )
                             )
-                            .border(
-                                width = 1.dp,
-                                brush = Brush.linearGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.32f),
-                                        Color.White.copy(alpha = 0.06f)
-                                    )
-                                ),
-                                shape = RoundedCornerShape(28.dp)
-                            )
                             .padding(24.dp)
                     ) {
                         Column {
@@ -9525,11 +9602,6 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .size(54.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .border(
-                                            1.dp,
-                                            Color.White.copy(alpha = 0.20f),
-                                            RoundedCornerShape(14.dp)
-                                        )
                                 )
                                 Spacer(Modifier.width(14.dp))
                                 Column(Modifier.weight(1f)) {
@@ -9605,13 +9677,6 @@ class MainActivity : ComponentActivity() {
                                         .background(
                                             if (isChosen) Color(0xFFFFCD01)
                                             else Color.White.copy(alpha = 0.07f)
-                                        )
-                                        .border(
-                                            1.dp,
-                                            if (isChosen) Color(0xFFFFCD01) else Color.White.copy(
-                                                alpha = 0.12f
-                                            ),
-                                            RoundedCornerShape(12.dp)
                                         )
                                         .clickable { extraLinesCount = count }
                                         .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -9993,6 +10058,7 @@ class MainActivity : ComponentActivity() {
         accentColor: Color,
         secondaryColor: Color,
         isLiked: Boolean,
+        modifier: Modifier = Modifier,
         onSongClick: () -> Unit,
         onLikeToggle: () -> Unit,
         onDismiss: () -> Unit
@@ -10012,7 +10078,7 @@ class MainActivity : ComponentActivity() {
             val dragFraction = (offsetX.value / 220f).coerceIn(0f, 1f)
 
             Box(
-                Modifier
+                modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xFFE53935).copy(alpha = (dragFraction * 0.45f)))
@@ -10053,13 +10119,6 @@ class MainActivity : ComponentActivity() {
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color(0xCC0D0D12))
                         .background(adaptiveBrush)
-                        .border(
-                            width = 1.dp,
-                            color = if (isImmediateNext) accentColor.copy(alpha = 0.55f) else accentColor.copy(
-                                alpha = 0.18f
-                            ),
-                            shape = RoundedCornerShape(16.dp)
-                        )
                         .clickable { onSongClick() }
                         .pointerInput(song.id) {
                             detectHorizontalDragGestures(
@@ -10337,19 +10396,6 @@ class MainActivity : ComponentActivity() {
                     )
                 )
                 // 3. Specular Glass Rim Border
-                .border(
-                    BorderStroke(
-                        1.dp,
-                        Brush.linearGradient(
-                            colors = listOf(
-                                artworkColor.copy(alpha = 0.70f),
-                                secondaryColor.copy(alpha = 0.35f),
-                                Color.White.copy(alpha = 0.08f)
-                            )
-                        )
-                    ),
-                    RoundedCornerShape(35.dp)
-                )
                 .clickable { onExpand() }
                 .pointerInput(song.id) {
                     detectHorizontalDragGestures(
@@ -10485,8 +10531,7 @@ class MainActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(CircleShape)
-                        .border(1.5.dp, artworkColor.copy(alpha = 0.55f), CircleShape),
+                        .clip(CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     AsyncImage(
@@ -10504,7 +10549,6 @@ class MainActivity : ComponentActivity() {
                             .size(11.dp)
                             .clip(CircleShape)
                             .background(Color(0xD908080C))
-                            .border(1.dp, artworkColor, CircleShape)
                     )
                 }
 
@@ -10800,19 +10844,6 @@ class MainActivity : ComponentActivity() {
                         )
                     )
                 )
-                .border(
-                    BorderStroke(
-                        1.dp,
-                        Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.20f),
-                                smoothActiveTint.copy(alpha = 0.42f),
-                                Color.White.copy(alpha = 0.06f)
-                            )
-                        )
-                    ),
-                    RoundedCornerShape(32.dp)
-                )
                 .padding(horizontal = 8.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -10832,11 +10863,6 @@ class MainActivity : ComponentActivity() {
                     animationSpec = tween(240, easing = FastOutSlowInEasing),
                     label = "nav_pill_bg_alpha"
                 )
-                val pillBorderAlpha by animateFloatAsState(
-                    targetValue = if (isSelected) 0.55f else 0f,
-                    animationSpec = tween(240, easing = FastOutSlowInEasing),
-                    label = "nav_pill_border_alpha"
-                )
 
                 Row(
                     modifier = Modifier
@@ -10850,11 +10876,6 @@ class MainActivity : ComponentActivity() {
                                     tab.activeTint.copy(alpha = pillBgAlpha * 0.5f)
                                 )
                             )
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = tab.activeTint.copy(alpha = pillBorderAlpha),
-                            shape = RoundedCornerShape(22.dp)
                         )
                         .clickable(
                             interactionSource = interactionSource,

@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">MeloMusic</string>
+    <string name="widget_pill_name">Melo Pill Player</string>
+    <string name="widget_pill_desc">Compact floating pill player inspired by Melo Lyrics view</string>
+    <string name="widget_card_name">Melo Aura Card</string>
+    <string name="widget_card_desc">Rich now-playing card with full transport controls</string>
+    <string name="widget_square_name">Melo Cover Square</string>
+    <string name="widget_square_desc">Minimal artwork square player with quick play/pause</string>
 </resources>

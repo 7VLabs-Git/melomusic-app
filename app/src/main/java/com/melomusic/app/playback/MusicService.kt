@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.PowerManager
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -17,13 +18,19 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.melomusic.app.MainActivity
 import com.melomusic.app.R
 import com.melomusic.app.data.JioSaavnRepository
 import com.melomusic.app.data.Song
+import com.melomusic.app.widget.MeloWidgetUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,6 +53,11 @@ class MusicService : MediaSessionService() {
 
     companion object {
         const val NOTIFICATION_CHANNEL_ID = "melo_playback_channel"
+        const val CUSTOM_CMD_TOGGLE_LIKE = "com.melomusic.app.CUSTOM_TOGGLE_LIKE"
+        const val CUSTOM_CMD_CYCLE_PLAY_MODE = "com.melomusic.app.CUSTOM_CYCLE_PLAY_MODE"
+
+        @Volatile
+        var activeInstance: MusicService? = null
 
         @Volatile
         var activeAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
@@ -55,8 +67,15 @@ class MusicService : MediaSessionService() {
         // Callbacks bound by MainActivity
         var onSkipNextRequested: (() -> Unit)? = null
         var onSkipPreviousRequested: (() -> Unit)? = null
+        var onToggleLikeRequested: ((Song) -> Unit)? = null
+        var onCyclePlayModeRequested: (() -> Unit)? = null
         var onTrackEndedAutoAdvance: (() -> Unit)? = null
+        var onTrackAutoTransitioned: (() -> Boolean)? = null
         var onPlaybackErrorRecovery: (() -> Unit)? = null
+
+        fun syncNotificationControls() {
+            activeInstance?.refreshNotificationCustomLayout()
+        }
     }
 
     private fun acquireTransitionWakeLock() {
@@ -82,6 +101,7 @@ class MusicService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
 
         val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
             .setChannelId(NOTIFICATION_CHANNEL_ID)
@@ -112,6 +132,8 @@ class MusicService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setLoadControl(loadControl)
+            .setSeekBackIncrementMs(10_000L)
+            .setSeekForwardIncrementMs(10_000L)
             .build()
 
         activeAudioSessionId = exoPlayer.audioSessionId
@@ -126,6 +148,7 @@ class MusicService : MediaSessionService() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) releaseTransitionWakeLock()
+                MeloWidgetUpdater.saveAndUpdateAll(this@MusicService, resolveCurrentWidgetSong(), isPlaying)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -141,6 +164,13 @@ class MusicService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                    onTrackAutoTransitioned?.invoke() == true
+                ) {
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.pause()
+                    return
+                }
                 val currentSongId = mediaItem?.mediaId
                 if (currentSongId != null) {
                     val currentSong = PlaybackQueueManager.queue.value.find { it.id == currentSongId }
@@ -150,8 +180,12 @@ class MusicService : MediaSessionService() {
                             PlaybackQueueManager.setQueue(PlaybackQueueManager.queue.value, index)
                         }
                         onCurrentSongChanged?.invoke(currentSong)
+                        MeloWidgetUpdater.saveAndUpdateAll(this@MusicService, currentSong, exoPlayer.isPlaying)
                     }
+                } else {
+                    MeloWidgetUpdater.saveAndUpdateAll(this@MusicService, resolveCurrentWidgetSong(), exoPlayer.isPlaying)
                 }
+                refreshNotificationCustomLayout()
                 // Maintain the 3-track pipeline and trigger auto-mix if running low
                 syncSlidingWindow()
             }
@@ -215,9 +249,91 @@ class MusicService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val mediaSessionCallback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo
+            ): MediaSession.ConnectionResult {
+                val connectionResult = super.onConnect(session, controller)
+                val sessionCommands = connectionResult.availableSessionCommands
+                    .buildUpon()
+                    .add(SessionCommand(CUSTOM_CMD_TOGGLE_LIKE, Bundle.EMPTY))
+                    .add(SessionCommand(CUSTOM_CMD_CYCLE_PLAY_MODE, Bundle.EMPTY))
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(sessionCommands)
+                    .setAvailablePlayerCommands(connectionResult.availablePlayerCommands)
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle
+            ): ListenableFuture<SessionResult> {
+                when (customCommand.customAction) {
+                    CUSTOM_CMD_TOGGLE_LIKE -> {
+                        val current = resolveCurrentWidgetSong()
+                        if (current != null) {
+                            val cb = onToggleLikeRequested
+                            if (cb != null) {
+                                cb.invoke(current)
+                            } else {
+                                PlaybackQueueManager.toggleLocalLike(current.id)
+                            }
+                        }
+                        refreshNotificationCustomLayout()
+                    }
+                    CUSTOM_CMD_CYCLE_PLAY_MODE -> {
+                        val cb = onCyclePlayModeRequested
+                        if (cb != null) {
+                            cb.invoke()
+                        } else {
+                            PlaybackQueueManager.togglePlayMode()
+                        }
+                        refreshNotificationCustomLayout()
+                    }
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+        }
+
         mediaSession = MediaSession.Builder(this, forwardingPlayer)
             .setSessionActivity(sessionIntent)
+            .setCallback(mediaSessionCallback)
+            .setCustomLayout(buildCustomNotificationButtons())
             .build()
+    }
+
+    private fun buildCustomNotificationButtons(): List<CommandButton> {
+        val currentId = exoPlayer.currentMediaItem?.mediaId ?: PlaybackQueueManager.getCurrentSong()?.id
+        val isLiked = PlaybackQueueManager.isSongLiked(currentId)
+        val likeButton = CommandButton.Builder()
+            .setDisplayName(if (isLiked) "Unlike" else "Like")
+            .setIconResId(if (isLiked) R.drawable.ic_notif_heart_filled else R.drawable.ic_notif_heart_outline)
+            .setSessionCommand(SessionCommand(CUSTOM_CMD_TOGGLE_LIKE, Bundle.EMPTY))
+            .build()
+
+        val (modeLabel, modeIcon) = when (PlaybackQueueManager.playMode.value) {
+            PlaybackQueueManager.MODE_REPEAT_ONE -> "Repeat One" to R.drawable.ic_notif_repeat_one
+            PlaybackQueueManager.MODE_SHUFFLE -> "Shuffle" to R.drawable.ic_notif_shuffle
+            else -> "Repeat All" to R.drawable.ic_notif_repeat_all
+        }
+        val modeButton = CommandButton.Builder()
+            .setDisplayName(modeLabel)
+            .setIconResId(modeIcon)
+            .setSessionCommand(SessionCommand(CUSTOM_CMD_CYCLE_PLAY_MODE, Bundle.EMPTY))
+            .build()
+
+        return listOf(likeButton, modeButton)
+    }
+
+    fun refreshNotificationCustomLayout() {
+        val session = mediaSession ?: return
+        serviceScope.launch(Dispatchers.Main) {
+            session.setCustomLayout(buildCustomNotificationButtons())
+        }
     }
 
     private fun resolveUri(song: Song): String? {
@@ -290,6 +406,7 @@ class MusicService : MediaSessionService() {
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
         onCurrentSongChanged?.invoke(song)
+        refreshNotificationCustomLayout()
     }
 
     /**
@@ -386,6 +503,36 @@ class MusicService : MediaSessionService() {
         }
     }
 
+    private fun resolveCurrentWidgetSong(): Song? {
+        val item = exoPlayer.currentMediaItem
+        if (item != null) {
+            val meta = item.mediaMetadata
+            val title = meta.title?.toString().orEmpty()
+            val artist = meta.artist?.toString().orEmpty()
+            val art = meta.artworkUri?.toString().orEmpty()
+            if (title.isNotBlank()) {
+                return Song(
+                    id = item.mediaId.ifBlank { "active" },
+                    title = title,
+                    artist = artist.ifBlank { "Melo Music" },
+                    album = meta.albumTitle?.toString().orEmpty(),
+                    thumbnailUrl = art,
+                    durationText = "0",
+                    encryptedMediaUrl = ""
+                )
+            }
+        }
+        return PlaybackQueueManager.getCurrentSong()
+    }
+
+    fun togglePlayPauseFromWidget() {
+        if (exoPlayer.isPlaying) {
+            exoPlayer.pause()
+        } else if (exoPlayer.mediaItemCount > 0) {
+            exoPlayer.play()
+        }
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -396,6 +543,8 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        MeloWidgetUpdater.saveAndUpdateAll(this, resolveCurrentWidgetSong(), false)
+        if (activeInstance === this) activeInstance = null
         releaseTransitionWakeLock()
         preloader.cancelAll()
         serviceScope.cancel()
