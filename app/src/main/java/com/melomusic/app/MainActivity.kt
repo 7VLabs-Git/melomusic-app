@@ -2652,14 +2652,23 @@ class MainActivity : ComponentActivity() {
                     onStartImport = {
                         isImporting = true
                         importProgress = 0.05f
-                        importStatus = "Connecting to Spotify..."
+                        val rawInput = linkOrName.trim()
+                        importStatus = when {
+                            rawInput.contains("youtube.com") || rawInput.contains("youtu.be") ->
+                                "Connecting to YouTube Music..."
+                            rawInput.contains("music.apple.com") ->
+                                "Connecting to Apple Music..."
+                            rawInput.contains("spotify") ->
+                                "Connecting to Spotify..."
+                            else -> "Searching tracks..."
+                        }
                         lifecycleScope.launch(Dispatchers.IO) {
                             var playlistTitle = "Imported Playlist"
                             var playlistCover = ""
                             val trackQueryList = mutableListOf<Pair<String, String>>()
                             val resolvedSongs = mutableListOf<Song>()
 
-                            var targetUrl = linkOrName.trim()
+                            var targetUrl = rawInput
                             if (targetUrl.contains("spotify.link")) {
                                 try {
                                     val headReq = Request.Builder().url(targetUrl)
@@ -2781,6 +2790,127 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
+                                    }
+                                } catch (e: Exception) {
+                                    e.printStackTrace()
+                                }
+                            } else if (targetUrl.contains("youtube.com") || targetUrl.contains("youtu.be")) {
+                                try {
+                                    val listId = Regex("[?&]list=([a-zA-Z0-9_-]+)").find(targetUrl)?.groupValues?.get(1)
+                                    val fetchUrl = if (!listId.isNullOrBlank()) {
+                                        "https://www.youtube.com/playlist?list=$listId"
+                                    } else {
+                                        targetUrl
+                                    }
+                                    val ytReq = Request.Builder()
+                                        .url(fetchUrl)
+                                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                                        .header("Accept-Language", "en-US,en;q=0.9")
+                                        .header("Cookie", "CONSENT=YES+cb.20210328-17-p0.en+FX+678")
+                                        .build()
+                                    val ytHtml = httpClient.newCall(ytReq).execute().use { it.body?.string() ?: "" }
+
+                                    val ogTitle = Regex("""<meta\s+property="og:title"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+                                        .find(ytHtml)?.groupValues?.get(1)
+                                    if (!ogTitle.isNullOrBlank()) {
+                                        playlistTitle = ogTitle.replace(" - YouTube Music", "").replace(" - YouTube", "").trim()
+                                    }
+                                    val ogImage = Regex("""<meta\s+property="og:image"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+                                        .find(ytHtml)?.groupValues?.get(1)
+                                    if (!ogImage.isNullOrBlank()) playlistCover = ogImage
+
+                                    // Extract playlistVideoRenderer blocks from ytInitialData
+                                    val videoPattern = Regex(
+                                        """"playlistVideoRenderer":\{.*?"title":\{"runs":\[\{"text":"([^"]+)".*?"shortBylineText":\{"runs":\[\{"text":"([^"]+)"""",
+                                        RegexOption.DOT_MATCHES_ALL
+                                    )
+                                    videoPattern.findAll(ytHtml).forEach { match ->
+                                        val tName = match.groupValues[1]
+                                            .replace("\\u0026", "&")
+                                            .replace("\\\"", "\"")
+                                            .replace(Regex("""\s*\((?:Official|Lyric|Audio|Video)[^)]*\)""", RegexOption.IGNORE_CASE), "")
+                                            .trim()
+                                        val tArtist = match.groupValues[2]
+                                            .replace(" - Topic", "")
+                                            .replace("\\u0026", "&")
+                                            .trim()
+                                        if (tName.isNotBlank() && trackQueryList.none { it.first.equals(tName, ignoreCase = true) }) {
+                                            trackQueryList.add(Pair(tName, tArtist))
+                                        }
+                                    }
+
+                                    // Fallback for single YouTube / YT Music video link
+                                    if (trackQueryList.isEmpty() && !ogTitle.isNullOrBlank()) {
+                                        trackQueryList.add(Pair(playlistTitle, ""))
+                                    }
+                                } catch (e: Exception) {
+                                    e.printStackTrace()
+                                }
+                            } else if (targetUrl.contains("music.apple.com")) {
+                                try {
+                                    val appleReq = Request.Builder()
+                                        .url(targetUrl)
+                                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                                        .header("Accept-Language", "en-US,en;q=0.9")
+                                        .build()
+                                    val appleHtml = httpClient.newCall(appleReq).execute().use { it.body?.string() ?: "" }
+
+                                    val ogTitle = Regex("""<meta\s+property="og:title"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+                                        .find(appleHtml)?.groupValues?.get(1)
+                                    if (!ogTitle.isNullOrBlank()) {
+                                        playlistTitle = ogTitle
+                                            .replace(Regex("""\s*on Apple Music$""", RegexOption.IGNORE_CASE), "")
+                                            .replace(Regex("""\s*-\s*Playlist by.*$""", RegexOption.IGNORE_CASE), "")
+                                            .trim()
+                                    }
+                                    val ogImage = Regex("""<meta\s+property="og:image"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+                                        .find(appleHtml)?.groupValues?.get(1)
+                                    if (!ogImage.isNullOrBlank()) playlistCover = ogImage
+
+                                    // 1. Try JSON-LD MusicPlaylist / MusicAlbum track array
+                                    val ldJsonMatches = Regex(
+                                        """<script[^>]*type="application/ld\+json"[^>]*>([\s\S]*?)</script>""",
+                                        RegexOption.IGNORE_CASE
+                                    ).findAll(appleHtml)
+                                    for (ldMatch in ldJsonMatches) {
+                                        runCatching {
+                                            val ldObj = JsonParser.parseString(ldMatch.groupValues[1]).asJsonObject
+                                            val tracksArr = ldObj.getAsJsonArray("track")
+                                            if (tracksArr != null) {
+                                                for (i in 0 until tracksArr.size()) {
+                                                    val tObj = tracksArr.get(i).asJsonObject
+                                                    val tName = tObj.get("name")?.asString?.trim().orEmpty()
+                                                    val artistElem = tObj.get("byArtist")
+                                                    val tArtist = when {
+                                                        artistElem != null && artistElem.isJsonArray && artistElem.asJsonArray.size() > 0 ->
+                                                            artistElem.asJsonArray.get(0).asJsonObject.get("name")?.asString?.trim().orEmpty()
+                                                        artistElem != null && artistElem.isJsonObject ->
+                                                            artistElem.asJsonObject.get("name")?.asString?.trim().orEmpty()
+                                                        else -> ""
+                                                    }
+                                                    if (tName.isNotBlank() && trackQueryList.none { it.first.equals(tName, ignoreCase = true) }) {
+                                                        trackQueryList.add(Pair(tName, tArtist))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 2. Fallback: Apple Music serialized-server-data / HTML song titles
+                                    if (trackQueryList.isEmpty()) {
+                                        val songPairRegex = Regex(""""title"\s*:\s*"([^"]{2,100})"\s*,\s*"artistName"\s*:\s*"([^"]{1,80})"""")
+                                        songPairRegex.findAll(appleHtml).forEach { m ->
+                                            val tName = m.groupValues[1].trim()
+                                            val tArtist = m.groupValues[2].trim()
+                                            if (tName.isNotBlank() && trackQueryList.none { it.first.equals(tName, ignoreCase = true) }) {
+                                                trackQueryList.add(Pair(tName, tArtist))
+                                            }
+                                        }
+                                    }
+
+                                    // 3. Fallback: meta music:song tags or playlist title search
+                                    if (trackQueryList.isEmpty() && playlistTitle.isNotBlank()) {
+                                        trackQueryList.add(Pair(playlistTitle, ""))
                                     }
                                 } catch (e: Exception) {
                                     e.printStackTrace()
@@ -4354,7 +4484,7 @@ class MainActivity : ComponentActivity() {
         }
 
         Box(Modifier.fillMaxSize().background(VoidBlack)) {
-            // Subtle, deep ambient top gradient (no harsh neon glow)
+            // Subtle, luminous ambient top glow
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -4362,10 +4492,25 @@ class MainActivity : ComponentActivity() {
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0xFF12131A),
-                                Color(0xFF09090D),
+                                Color(0xFF261F3D),
+                                Color(0xFF12121D),
                                 VoidBlack
                             )
+                        )
+                    )
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(260.dp)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color(0x337B5CFF),
+                                Color(0x1E4FC3F7),
+                                Color.Transparent
+                            ),
+                            radius = 650f
                         )
                     )
             )

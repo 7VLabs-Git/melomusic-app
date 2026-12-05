@@ -69,6 +69,9 @@ fun SonicImporterModalSheet(
         trimmed.contains("spotify.com/album/") -> "Spotify Album" to ImporterCyan
         trimmed.contains("spotify.com/track/") -> "Spotify Track" to ImporterGold
         trimmed.contains("spotify.link") -> "Spotify Short Link" to ImporterEmerald
+        trimmed.contains("music.youtube.com") || trimmed.contains("youtube.com") || trimmed.contains("youtu.be") ->
+            "YouTube Music" to Color(0xFFFF4E45)
+        trimmed.contains("music.apple.com") -> "Apple Music" to Color(0xFFFA2D48)
         else -> "Smart Search Mix" to ImporterGold
     }
 
@@ -241,7 +244,7 @@ fun SonicImporterModalSheet(
                                 decorationBox = { inner ->
                                     if (linkOrName.isEmpty()) {
                                         Text(
-                                            text = "Paste Spotify link or playlist name…",
+                                            text = "Paste Spotify, YT Music, Apple Music link…",
                                             color = Color.White.copy(alpha = 0.40f),
                                             fontSize = 14.sp
                                         )
