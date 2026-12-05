@@ -139,36 +139,42 @@ fun SoftwareUpdateScene(
         ),
         label = "breathe_scale"
     )
-    val orbitAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(5500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "orbit_angle"
-    )
-    val shimmerSweep by infiniteTransition.animateFloat(
-        initialValue = -0.5f,
-        targetValue = 1.5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(3800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmer_sweep"
-    )
+    val orbitAngle = if (stateKey == "checking") {
+        val angle by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(5500, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "orbit_angle"
+        )
+        angle
+    } else 0f
+
+    val shimmerSweep = if (stateKey == "available") {
+        val sweep by infiniteTransition.animateFloat(
+            initialValue = -0.5f,
+            targetValue = 1.5f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(3800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "shimmer_sweep"
+        )
+        sweep
+    } else 0f
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(UpdateBgVoid)
     ) {
-        // ColorOS 17 Living Luminous Fluid Mesh Aura
+        // ColorOS 17 Living Luminous Fluid Mesh Aura (soft radial gradients without expensive per-frame RenderEffect blur)
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(420.dp)
-                .blur(95.dp)
         ) {
             val driftX = cos(auraDrift) * size.width * 0.14f
             val driftY = sin(auraDrift) * 32f

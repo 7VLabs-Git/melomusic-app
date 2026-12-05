@@ -199,9 +199,23 @@ object MeloWidgetUpdater {
             readTimeout = 5000
             doInput = true
         }
-        conn.connect()
-        conn.inputStream.use { stream ->
-            BitmapFactory.decodeStream(stream)
+        try {
+            conn.connect()
+            val bytes = conn.inputStream.use { it.readBytes() }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sampleSize = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sampleSize > 360) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        } finally {
+            conn.disconnect()
         }
     }.getOrNull()
 

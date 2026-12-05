@@ -249,9 +249,9 @@ fun LegalConsentDialog(
         }
     }
 
-    if (activeDoc != null) {
+    activeDoc?.let { doc ->
         LegalDocumentDialog(
-            docType = activeDoc!!,
+            docType = doc,
             onDismiss = { activeDoc = null }
         )
     }
@@ -399,8 +399,8 @@ fun PrivacyAndDataModalSheet(
         }
     }
 
-    if (activeDoc != null) {
-        LegalDocumentDialog(docType = activeDoc!!, onDismiss = { activeDoc = null })
+    activeDoc?.let { doc ->
+        LegalDocumentDialog(docType = doc, onDismiss = { activeDoc = null })
     }
 
     if (confirmDelete) {

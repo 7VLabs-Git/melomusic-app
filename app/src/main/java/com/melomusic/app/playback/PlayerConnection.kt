@@ -14,6 +14,7 @@ import com.google.common.util.concurrent.MoreExecutors
 import com.melomusic.app.data.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +28,9 @@ class PlayerConnection(
     private val scope: CoroutineScope
 ) {
     private var controller: MediaController? = null
+    private var tickerJob: Job? = null
+    @Volatile
+    private var isForegroundActive: Boolean = true
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
@@ -84,7 +88,21 @@ class PlayerConnection(
         }
     }
 
+    fun setForegroundActive(active: Boolean) {
+        isForegroundActive = active
+        if (active) {
+            controller?.let { c ->
+                _state.value = _state.value.copy(
+                    positionMs = c.currentPosition.coerceAtLeast(0L),
+                    durationMs = c.duration.coerceAtLeast(0L)
+                )
+            }
+        }
+    }
+
     fun release() {
+        tickerJob?.cancel()
+        tickerJob = null
         controller?.removeListener(playerListener)
         controller?.release()
         controller = null
@@ -193,17 +211,19 @@ class PlayerConnection(
     }
 
     private fun startPositionTicker() {
-        scope.launch(Dispatchers.Main) {
+        tickerJob?.cancel()
+        tickerJob = scope.launch(Dispatchers.Main) {
             while (true) {
-                controller?.let { c ->
-                    if (c.isPlaying) {
-                        _state.value = _state.value.copy(
-                            positionMs = c.currentPosition,
-                            durationMs = c.duration.coerceAtLeast(0L)
-                        )
-                    }
+                val c = controller
+                if (isForegroundActive && c != null && c.isPlaying) {
+                    _state.value = _state.value.copy(
+                        positionMs = c.currentPosition,
+                        durationMs = c.duration.coerceAtLeast(0L)
+                    )
+                    delay(200)
+                } else {
+                    delay(1000)
                 }
-                delay(80)
             }
         }
     }

@@ -304,12 +304,12 @@ class MainActivity : ComponentActivity() {
         val startIdx = currentQueueIndex
         if (snapshot.isEmpty()) return
 
-        // Pre-resolve URLs, pre-extract palettes, and pre-cache audio bytes for the next 5 upcoming tracks
-        val upcomingFive = (1..5).mapNotNull { offset ->
+        // Pre-resolve URLs, pre-extract palettes, and pre-cache audio bytes for the next 2 upcoming tracks
+        val upcomingTracks = (1..2).mapNotNull { offset ->
             snapshot.getOrNull((startIdx + offset) % snapshot.size)
         }.distinctBy { it.id }
 
-        upcomingFive.forEach { upcomingSong ->
+        upcomingTracks.forEach { upcomingSong ->
             // 1. Pre-extract artwork palette into LruCache so track switch has 0ms bitmap overhead
             if (upcomingSong.thumbnailUrl.isNotBlank() && artworkPaletteCache.get(upcomingSong.thumbnailUrl) == null) {
                 lifecycleScope.launch(Dispatchers.IO) {
@@ -612,18 +612,30 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         isAppInForeground = true
+        if (::player.isInitialized) player.setForegroundActive(true)
     }
 
     override fun onStop() {
         isAppInForeground = false
+        if (::player.isInitialized) player.setForegroundActive(false)
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            artworkPaletteCache.evictAll()
+            if (preResolvedStreamUrls.size > 40) {
+                preResolvedStreamUrls.clear()
+            }
+        }
     }
 
     override fun onDestroy() {
         backgroundPlaybackJob?.cancel()
         activeMoodOrMixJob?.cancel()
         updatePollJob?.cancel()
-        unregisterReceiver(updateReceiver)
+        runCatching { unregisterReceiver(updateReceiver) }
         MusicService.onSkipNextRequested = null
         MusicService.onSkipPreviousRequested = null
         MusicService.onToggleLikeRequested = null
@@ -891,8 +903,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        if (!song.localPath.isNullOrBlank()) {
-            val path = song.localPath!!
+        val path = song.localPath
+        if (!path.isNullOrBlank()) {
             val rawPath = if (path.startsWith("file://")) Uri.parse(path).path else path
             if (rawPath != null) {
                 val f = File(rawPath)
@@ -2819,18 +2831,19 @@ class MainActivity : ComponentActivity() {
                                         .find(ytHtml)?.groupValues?.get(1)
                                     if (!ogImage.isNullOrBlank()) playlistCover = ogImage
 
-                                    // Extract playlistVideoRenderer blocks from ytInitialData
-                                    val videoPattern = Regex(
-                                        """"playlistVideoRenderer":\{.*?"title":\{"runs":\[\{"text":"([^"]+)".*?"shortBylineText":\{"runs":\[\{"text":"([^"]+)"""",
-                                        RegexOption.DOT_MATCHES_ALL
-                                    )
-                                    videoPattern.findAll(ytHtml).forEach { match ->
-                                        val tName = match.groupValues[1]
+                                    // Extract playlistVideoRenderer blocks cleanly without cross-block regex backtracking
+                                    val titleRunRegex = Regex(""""title":\{"runs":\[\{"text":"([^"]+)"""")
+                                    val bylineRunRegex = Regex(""""(?:short|long)BylineText":\{"runs":\[\{"text":"([^"]+)"""")
+                                    ytHtml.split("\"playlistVideoRenderer\":{").drop(1).forEach { rawChunk ->
+                                        val chunk = rawChunk.take(2500)
+                                        val rawTitle = titleRunRegex.find(chunk)?.groupValues?.get(1) ?: return@forEach
+                                        val rawArtist = bylineRunRegex.find(chunk)?.groupValues?.get(1).orEmpty()
+                                        val tName = rawTitle
                                             .replace("\\u0026", "&")
                                             .replace("\\\"", "\"")
                                             .replace(Regex("""\s*\((?:Official|Lyric|Audio|Video)[^)]*\)""", RegexOption.IGNORE_CASE), "")
                                             .trim()
-                                        val tArtist = match.groupValues[2]
+                                        val tArtist = rawArtist
                                             .replace(" - Topic", "")
                                             .replace("\\u0026", "&")
                                             .trim()
@@ -2859,6 +2872,10 @@ class MainActivity : ComponentActivity() {
                                         .find(appleHtml)?.groupValues?.get(1)
                                     if (!ogTitle.isNullOrBlank()) {
                                         playlistTitle = ogTitle
+                                            .replace("&amp;", "&")
+                                            .replace("&#39;", "'")
+                                            .replace("&#x27;", "'")
+                                            .replace("&quot;", "\"")
                                             .replace(Regex("""\s*on Apple Music$""", RegexOption.IGNORE_CASE), "")
                                             .replace(Regex("""\s*-\s*Playlist by.*$""", RegexOption.IGNORE_CASE), "")
                                             .trim()
