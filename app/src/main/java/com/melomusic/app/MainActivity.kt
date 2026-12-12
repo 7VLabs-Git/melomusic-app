@@ -14,6 +14,7 @@ import com.melomusic.app.ui.BuyMeAChaiDialog
 import com.melomusic.app.ui.DownloadQualityModalSheet
 import com.melomusic.app.ui.LegalCompliancePrefs
 import com.melomusic.app.ui.LegalConsentDialog
+import com.melomusic.app.ui.LocalAudioModalSheet
 import com.melomusic.app.ui.PrivacyAndDataModalSheet
 import com.melomusic.app.ui.SleepTimerModalSheet
 import com.melomusic.app.ui.SoftwareUpdateScene
@@ -371,6 +372,10 @@ class MainActivity : ComponentActivity() {
     private var cachedIndieAcoustic by mutableStateOf<List<Song>>(emptyList())
     private var cachedGlobalCharts by mutableStateOf<List<Song>>(emptyList())
     private var cachedRetroClassics by mutableStateOf<List<Song>>(emptyList())
+    private var cachedPhonkDrive by mutableStateOf<List<Song>>(emptyList())
+    private var cachedWorkoutPump by mutableStateOf<List<Song>>(emptyList())
+    private var cachedSufiSoul by mutableStateOf<List<Song>>(emptyList())
+    private var cachedInstrumentalFocus by mutableStateOf<List<Song>>(emptyList())
     private var cachedHomeFilter by mutableStateOf<String?>(null)
     private var isHomeFeedLoaded by mutableStateOf(false)
 
@@ -905,6 +910,7 @@ class MainActivity : ComponentActivity() {
 
         val path = song.localPath
         if (!path.isNullOrBlank()) {
+            if (path.startsWith("content://")) return path
             val rawPath = if (path.startsWith("file://")) Uri.parse(path).path else path
             if (rawPath != null) {
                 val f = File(rawPath)
@@ -1665,6 +1671,7 @@ class MainActivity : ComponentActivity() {
 
         var showAccountSheet by remember { mutableStateOf(false) }
         var showPrivacyAndDataSheet by remember { mutableStateOf(false) }
+        var showLocalAudioSheet by remember { mutableStateOf(false) }
         var showImportSheet by remember { mutableStateOf(false) }
         var selectedSongForOptions by remember { mutableStateOf<Song?>(null) }
 
@@ -1832,6 +1839,7 @@ class MainActivity : ComponentActivity() {
                                             currentRoute = NavRoute.CreatePlaylist
                                         },
                                         onImportPlaylist = { showImportSheet = true },
+                                        onOpenLocalAudio = { showLocalAudioSheet = true },
                                         onOpenPlaylist = { currentRoute = it },
                                         onPlayCollection = { list ->
                                             if (list.isNotEmpty()) startSongPlayback(
@@ -2648,6 +2656,15 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            if (showLocalAudioSheet) {
+                LocalAudioModalSheet(
+                    onDismiss = { showLocalAudioSheet = false },
+                    onPlayTrack = { song, list ->
+                        startSongPlayback(song, list)
+                    }
+                )
+            }
+
             if (showImportSheet) {
                 var linkOrName by remember { mutableStateOf("") }
                 var isImporting by remember { mutableStateOf(false) }
@@ -3428,7 +3445,6 @@ class MainActivity : ComponentActivity() {
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(62.dp)
             ) {
                 val w = size.width
                 val h = size.height
@@ -3613,6 +3629,22 @@ class MainActivity : ComponentActivity() {
                     if (cachedRetroClassics.isEmpty()) runCatching { repo.searchSongs("Kishore Kumar 90s Bollywood Classics") }.getOrDefault(emptyList())
                     else emptyList()
                 }
+                val driveDeferred = async {
+                    if (cachedPhonkDrive.isEmpty()) runCatching { repo.searchSongs("Nightcall Kavinsky Synthwave Phonk") }.getOrDefault(emptyList())
+                    else emptyList()
+                }
+                val workoutDeferred = async {
+                    if (cachedWorkoutPump.isEmpty()) runCatching { repo.searchSongs("Eminem David Guetta Gym Workout Hits") }.getOrDefault(emptyList())
+                    else emptyList()
+                }
+                val sufiDeferred = async {
+                    if (cachedSufiSoul.isEmpty()) runCatching { repo.searchSongs("A R Rahman Coke Studio Sufi Hits") }.getOrDefault(emptyList())
+                    else emptyList()
+                }
+                val focusDeferred = async {
+                    if (cachedInstrumentalFocus.isEmpty()) runCatching { repo.searchSongs("Ludovico Einaudi Hans Zimmer Instrumental") }.getOrDefault(emptyList())
+                    else emptyList()
+                }
 
                 val fetchedTop = topDeferred.await()
                 if (fetchedTop.isNotEmpty()) cachedTopPicks = fetchedTop
@@ -3623,6 +3655,10 @@ class MainActivity : ComponentActivity() {
                 indieDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedIndieAcoustic = it }
                 globalDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedGlobalCharts = it }
                 retroDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedRetroClassics = it }
+                driveDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedPhonkDrive = it }
+                workoutDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedWorkoutPump = it }
+                sufiDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedSufiSoul = it }
+                focusDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedInstrumentalFocus = it }
             }
             isHomeFeedLoaded = true
             isLoading = false
@@ -4124,6 +4160,50 @@ class MainActivity : ComponentActivity() {
                                         subtitle = "Timeless 70s, 80s & 90s melodies",
                                         songs = cachedRetroClassics,
                                         onPlay = { s -> onPlay(s, cachedRetroClassics) },
+                                        onLongPress = { s -> onSongOptions(s) }
+                                    )
+                                    Spacer(Modifier.height(32.dp))
+                                }
+
+                                if (cachedPhonkDrive.isNotEmpty()) {
+                                    HomeSongShelf(
+                                        title = "Late Night Drive & Phonk",
+                                        subtitle = "Dark synth, bass & midnight cruise",
+                                        songs = cachedPhonkDrive,
+                                        onPlay = { s -> onPlay(s, cachedPhonkDrive) },
+                                        onLongPress = { s -> onSongOptions(s) }
+                                    )
+                                    Spacer(Modifier.height(32.dp))
+                                }
+
+                                if (cachedWorkoutPump.isNotEmpty()) {
+                                    HomeSongShelf(
+                                        title = "Gym & Workout Energy",
+                                        subtitle = "High-BPM beats to push harder",
+                                        songs = cachedWorkoutPump,
+                                        onPlay = { s -> onPlay(s, cachedWorkoutPump) },
+                                        onLongPress = { s -> onSongOptions(s) }
+                                    )
+                                    Spacer(Modifier.height(32.dp))
+                                }
+
+                                if (cachedSufiSoul.isNotEmpty()) {
+                                    HomeSongShelf(
+                                        title = "Sufi & Soulful Evenings",
+                                        subtitle = "Coke Studio, Qawwali & unplugged soul",
+                                        songs = cachedSufiSoul,
+                                        onPlay = { s -> onPlay(s, cachedSufiSoul) },
+                                        onLongPress = { s -> onSongOptions(s) }
+                                    )
+                                    Spacer(Modifier.height(32.dp))
+                                }
+
+                                if (cachedInstrumentalFocus.isNotEmpty()) {
+                                    HomeSongShelf(
+                                        title = "Deep Focus & Instrumentals",
+                                        subtitle = "Ambient piano, study & flow state",
+                                        songs = cachedInstrumentalFocus,
+                                        onPlay = { s -> onPlay(s, cachedInstrumentalFocus) },
                                         onLongPress = { s -> onSongOptions(s) }
                                     )
                                 }
@@ -5229,6 +5309,7 @@ class MainActivity : ComponentActivity() {
         onOpenDownloads: () -> Unit,
         onCreatePlaylist: () -> Unit,
         onImportPlaylist: () -> Unit,
+        onOpenLocalAudio: () -> Unit,
         onOpenPlaylist: (NavRoute.PlaylistDetail) -> Unit,
         onPlayCollection: (List<Song>) -> Unit
     ) {
@@ -5381,6 +5462,46 @@ class MainActivity : ComponentActivity() {
                                 latestArt = recentSongs.firstOrNull()?.thumbnailUrl,
                                 onClick = onOpenRecent,
                                 onQuickPlay = { onPlayCollection(recentSongs) }
+                            )
+                        }
+
+                        // Local Device Audio Scanner Bento Card (Music/ & Downloads/)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color(0xFF191610))
+                                .clickable { onOpenLocalAudio() }
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFFFFCD01).copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFFCD01),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Text(
+                                text = "This Device",
+                                color = TextPure,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = Color(0xFFFFCD01),
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
@@ -5596,15 +5717,7 @@ class MainActivity : ComponentActivity() {
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            Color(0xFF2D0C20),
-                            Color(0xFF170B16),
-                            Color(0xFF111116)
-                        )
-                    )
-                )
+                .background(Color(0xFF1A1118))
                 .clickable { onClick() }
                 .padding(horizontal = 18.dp, vertical = 18.dp)
         ) {
@@ -5722,7 +5835,7 @@ class MainActivity : ComponentActivity() {
             modifier = modifier
                 .height(132.dp)
                 .clip(RoundedCornerShape(22.dp))
-                .background(Brush.linearGradient(gradientColors))
+                .background(gradientColors.firstOrNull() ?: DeepSurface)
                 .clickable { onClick() }
                 .padding(16.dp)
         ) {
@@ -8509,6 +8622,8 @@ class MainActivity : ComponentActivity() {
         repository: JioSaavnRepository
     ) {
         var lyrics by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
+        var artLoadFailed by remember(song.id, song.thumbnailUrl) { mutableStateOf(false) }
+        val hasNoCoverArt = song.thumbnailUrl.isBlank() || artLoadFailed
         var activeTab by remember { mutableStateOf("Player") }
         var showMenu by remember { mutableStateOf(false) }
         var showQueue by remember { mutableStateOf(false) }
@@ -8570,36 +8685,54 @@ class MainActivity : ComponentActivity() {
             val auraScale = lerp(1.0f, 1.28f, lyricsTransitionProgress)
             val auraAlpha = lerp(0.85f, 0.94f, lyricsTransitionProgress)
 
+            val effectivePrimaryOrb = if (hasNoCoverArt) Color(0xFF7B4DFF) else artworkColor
+            val effectiveSecondaryOrb = if (hasNoCoverArt) Color(0xFFFFC107) else secondaryColor
+
             Box(
                 Modifier
                     .fillMaxSize()
-                    .blur(65.dp)
                     .alpha(auraAlpha)
             ) {
                 Canvas(Modifier.fillMaxSize()) {
-                    drawCircle(
-                        color = artworkColor,
-                        radius = size.width * 0.52f * auraScale,
-                        center = Offset(
-                            x = size.width / 2 + offsetX1,
-                            y = size.height * lerp(
-                                0.35f,
-                                0.25f,
-                                lyricsTransitionProgress
-                            ) + offsetY1
-                        )
+                    val c1 = Offset(
+                        x = size.width / 2 + offsetX1,
+                        y = size.height * lerp(
+                            0.35f,
+                            0.25f,
+                            lyricsTransitionProgress
+                        ) + offsetY1
                     )
+                    val r1 = size.width * 0.78f * auraScale
                     drawCircle(
-                        color = secondaryColor,
-                        radius = size.width * 0.48f * auraScale,
-                        center = Offset(
-                            x = size.width / 2 - offsetX1,
-                            y = size.height * lerp(
-                                0.65f,
-                                0.72f,
-                                lyricsTransitionProgress
-                            ) - offsetY1
-                        )
+                        brush = Brush.radialGradient(
+                            0.0f to effectivePrimaryOrb.copy(alpha = 0.78f),
+                            0.48f to effectivePrimaryOrb.copy(alpha = 0.30f),
+                            1.0f to Color.Transparent,
+                            center = c1,
+                            radius = r1
+                        ),
+                        radius = r1,
+                        center = c1
+                    )
+                    val c2 = Offset(
+                        x = size.width / 2 - offsetX1,
+                        y = size.height * lerp(
+                            0.65f,
+                            0.72f,
+                            lyricsTransitionProgress
+                        ) - offsetY1
+                    )
+                    val r2 = size.width * 0.74f * auraScale
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to effectiveSecondaryOrb.copy(alpha = 0.72f),
+                            0.48f to effectiveSecondaryOrb.copy(alpha = 0.26f),
+                            1.0f to Color.Transparent,
+                            center = c2,
+                            radius = r2
+                        ),
+                        radius = r2,
+                        center = c2
                     )
                 }
             }
@@ -8656,14 +8789,31 @@ class MainActivity : ComponentActivity() {
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AsyncImage(
-                                    model = song.thumbnailUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                )
+                                if (hasNoCoverArt) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFFFCD01).copy(alpha = 0.22f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MusicNote,
+                                            contentDescription = null,
+                                            tint = Color(0xFFFFCD01),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else {
+                                    AsyncImage(
+                                        model = song.thumbnailUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                    )
+                                }
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(
@@ -8763,26 +8913,30 @@ class MainActivity : ComponentActivity() {
                                 Modifier.weight(1f).fillMaxWidth(),
                                 contentAlignment = Alignment.Center
                             ) {
-                                val artScale by animateFloatAsState(
-                                    targetValue = if (isPlaying) 1f else 0.88f,
-                                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
-                                    label = "art_scale"
-                                )
-                                AsyncImage(
-                                    model = song.thumbnailUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(290.dp)
-                                        .scale(artScale)
-                                        .clip(RoundedCornerShape(32.dp))
-                                        .shadow(
-                                            36.dp,
-                                            RoundedCornerShape(32.dp),
-                                            ambientColor = artworkColor,
-                                            spotColor = artworkColor
-                                        )
-                                )
+                                if (!hasNoCoverArt) {
+                                    val artScale by animateFloatAsState(
+                                        targetValue = if (isPlaying) 1f else 0.88f,
+                                        animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
+                                        label = "art_scale"
+                                    )
+                                    AsyncImage(
+                                        model = song.thumbnailUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        onError = { artLoadFailed = true },
+                                        onSuccess = { artLoadFailed = false },
+                                        modifier = Modifier
+                                            .size(290.dp)
+                                            .scale(artScale)
+                                            .clip(RoundedCornerShape(32.dp))
+                                            .shadow(
+                                                36.dp,
+                                                RoundedCornerShape(32.dp),
+                                                ambientColor = artworkColor,
+                                                spotColor = artworkColor
+                                            )
+                                    )
+                                }
                             }
 
                             Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 18.dp)) {
@@ -9371,17 +9525,33 @@ class MainActivity : ComponentActivity() {
                         ),
                         label = "qOffset"
                     )
-                    Box(Modifier.fillMaxSize().blur(60.dp).alpha(0.85f)) {
+                    Box(Modifier.fillMaxSize().alpha(0.85f)) {
                         Canvas(Modifier.fillMaxSize()) {
+                            val c1 = Offset(size.width / 2 + qOffsetX, size.height * 0.35f)
+                            val r1 = size.width * 0.75f
                             drawCircle(
-                                color = artworkColor,
-                                radius = size.width * 0.50f,
-                                center = Offset(size.width / 2 + qOffsetX, size.height * 0.35f)
+                                brush = Brush.radialGradient(
+                                    0.0f to artworkColor.copy(alpha = 0.72f),
+                                    0.5f to artworkColor.copy(alpha = 0.26f),
+                                    1.0f to Color.Transparent,
+                                    center = c1,
+                                    radius = r1
+                                ),
+                                radius = r1,
+                                center = c1
                             )
+                            val c2 = Offset(size.width / 2 - qOffsetX, size.height * 0.65f)
+                            val r2 = size.width * 0.68f
                             drawCircle(
-                                color = secondaryColor,
-                                radius = size.width * 0.45f,
-                                center = Offset(size.width / 2 - qOffsetX, size.height * 0.65f)
+                                brush = Brush.radialGradient(
+                                    0.0f to secondaryColor.copy(alpha = 0.68f),
+                                    0.5f to secondaryColor.copy(alpha = 0.24f),
+                                    1.0f to Color.Transparent,
+                                    center = c2,
+                                    radius = r2
+                                ),
+                                radius = r2,
+                                center = c2
                             )
                         }
                     }
@@ -10397,17 +10567,33 @@ class MainActivity : ComponentActivity() {
                 label = "c_offsetX"
             )
 
-            Box(Modifier.fillMaxSize().blur(75.dp).alpha(0.75f)) {
+            Box(Modifier.fillMaxSize().alpha(0.75f)) {
                 Canvas(Modifier.fillMaxSize()) {
+                    val c1 = Offset(size.width * 0.25f + offsetX1, size.height * 0.5f)
+                    val r1 = size.height * 0.95f
                     drawCircle(
-                        color = artworkColor,
-                        radius = size.height * 0.7f,
-                        center = Offset(size.width * 0.25f + offsetX1, size.height * 0.5f)
+                        brush = Brush.radialGradient(
+                            0.0f to artworkColor.copy(alpha = 0.72f),
+                            0.5f to artworkColor.copy(alpha = 0.25f),
+                            1.0f to Color.Transparent,
+                            center = c1,
+                            radius = r1
+                        ),
+                        radius = r1,
+                        center = c1
                     )
+                    val c2 = Offset(size.width * 0.75f - offsetX1, size.height * 0.5f)
+                    val r2 = size.height * 0.88f
                     drawCircle(
-                        color = secondaryColor,
-                        radius = size.height * 0.65f,
-                        center = Offset(size.width * 0.75f - offsetX1, size.height * 0.5f)
+                        brush = Brush.radialGradient(
+                            0.0f to secondaryColor.copy(alpha = 0.68f),
+                            0.5f to secondaryColor.copy(alpha = 0.24f),
+                            1.0f to Color.Transparent,
+                            center = c2,
+                            radius = r2
+                        ),
+                        radius = r2,
+                        center = c2
                     )
                 }
             }

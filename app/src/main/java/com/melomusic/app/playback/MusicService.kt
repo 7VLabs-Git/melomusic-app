@@ -337,6 +337,10 @@ class MusicService : MediaSessionService() {
     }
 
     private fun resolveUri(song: Song): String? {
+        val local = song.localPath
+        if (!local.isNullOrBlank() && local.startsWith("content://")) {
+            return local
+        }
         val safeId = song.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         val dirs = listOf(
             File(filesDir, "downloads"),
