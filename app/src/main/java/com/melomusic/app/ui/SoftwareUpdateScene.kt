@@ -275,81 +275,25 @@ fun SoftwareUpdateScene(
                                 verticalArrangement = Arrangement.Center,
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Box(
-                                    modifier = Modifier.size(144.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    // Outer orbiting luminous arc
-                                    Canvas(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .rotate(orbitAngle)
-                                    ) {
-                                        drawArc(
-                                            brush = Brush.sweepGradient(
-                                                listOf(
-                                                    Color.Transparent,
-                                                    UpdateAccentBlue.copy(alpha = 0.85f),
-                                                    UpdateAccentIndigo,
-                                                    Color.Transparent
-                                                )
-                                            ),
-                                            startAngle = 0f,
-                                            sweepAngle = 240f,
-                                            useCenter = false,
-                                            style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
-                                        )
-                                    }
-                                    // Inner counter-rotating arc
-                                    Canvas(
-                                        modifier = Modifier
-                                            .size(106.dp)
-                                            .rotate(-orbitAngle * 1.4f)
-                                    ) {
-                                        drawArc(
-                                            brush = Brush.sweepGradient(
-                                                listOf(
-                                                    Color.Transparent,
-                                                    UpdateAccentGold.copy(alpha = 0.75f),
-                                                    Color.Transparent
-                                                )
-                                            ),
-                                            startAngle = 60f,
-                                            sweepAngle = 160f,
-                                            useCenter = false,
-                                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(72.dp)
-                                            .scale(breatheScale)
-                                            .clip(CircleShape)
-                                            .background(UpdateAccentIndigo.copy(alpha = 0.22f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(id = R.drawable.ic_melo_logo),
-                                            contentDescription = null,
-                                            tint = Color.Unspecified,
-                                            modifier = Modifier.size(38.dp)
-                                        )
-                                    }
-                                }
-
-                                Spacer(Modifier.height(28.dp))
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    color = UpdateAccentGold,
+                                    trackColor = Color.White.copy(alpha = 0.12f),
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(40.dp)
+                                )
+                                Spacer(Modifier.height(22.dp))
                                 Text(
                                     text = "Checking for updates…",
                                     color = UpdateTextPure,
-                                    fontSize = 23.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.3).sp
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = (-0.2).sp
                                 )
-                                Spacer(Modifier.height(8.dp))
+                                Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = "Melo Music $currentVersion • Build $currentVersionCode",
                                     color = UpdateTextMuted,
-                                    fontSize = 14.sp
+                                    fontSize = 13.5.sp
                                 )
                             }
                         }

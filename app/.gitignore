@@ -1,2 +1,10 @@
 /build
+/release
 *.apk
+*.aab
+*.idsig
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+output-metadata.json

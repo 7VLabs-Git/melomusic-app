@@ -12,7 +12,8 @@ data class Song(
     var localPath: String? = null,
     val year: String = "",
     val language: String = "hindi",
-    val mediaUrl: String? = null
+    val mediaUrl: String? = null,
+    val source: String = "jiosaavn"
 )
 
 data class LyricLine(

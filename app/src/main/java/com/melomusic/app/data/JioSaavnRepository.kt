@@ -9,6 +9,9 @@ import com.melomusic.app.data.local.MeloDatabase
 import com.melomusic.app.data.local.SongEntity
 import com.melomusic.app.data.network.NetworkQualityHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,6 +30,30 @@ data class YTRecommendedTrack(
     val title: String,
     val artist: String,
     val videoId: String
+)
+
+data class ArtistAlbumItem(
+    val id: String,
+    val title: String,
+    val year: String,
+    val imageUrl: String
+)
+
+data class SimilarArtistItem(
+    val name: String,
+    val imageUrl: String,
+    val browseId: String = ""
+)
+
+data class ArtistDetailData(
+    val name: String,
+    val imageUrl: String,
+    val subtitle: String,
+    val topSongs: List<Song>,
+    val albums: List<ArtistAlbumItem>,
+    val singlesAndEps: List<ArtistAlbumItem> = emptyList(),
+    val similarArtists: List<SimilarArtistItem> = emptyList(),
+    val about: String = ""
 )
 
 data class YTRadioResult(
@@ -224,10 +251,15 @@ class JioSaavnRepository(private val context: Context? = null) {
         context?.getSharedPreferences("melo_vault", Context.MODE_PRIVATE)
     }
 
+    fun clearStreamCache() {
+        multiSourceEngine.clearStreamCache()
+    }
+
     private fun applyPreferredBitrate(rawUrl: String): String {
         val qualityPref = vaultPrefs?.getString("pref_streaming_quality", "Data Saver").orEmpty()
         val targetSuffix = when {
             qualityPref.contains("High", ignoreCase = true) || qualityPref.contains("320") -> "_320.mp4"
+            qualityPref.contains("Normal", ignoreCase = true) || qualityPref.contains("160") -> "_160.mp4"
             else -> "_96.mp4"
         }
         return rawUrl
@@ -245,6 +277,7 @@ class JioSaavnRepository(private val context: Context? = null) {
         .build()
 
     private val ytRadioEngine = YouTubeMusicRadioEngine(client)
+    private val multiSourceEngine = MultiSourceMusicEngine(client)
     private val db: MeloDatabase? = context?.let { MeloDatabase.getInstance(it) }
 
     private val lyricsMemoryCache = mutableMapOf<String, List<LyricLine>>()
@@ -253,6 +286,40 @@ class JioSaavnRepository(private val context: Context? = null) {
         private set
 
     suspend fun searchSongs(query: String, page: Int = 1): List<Song> = withContext(Dispatchers.IO) {
+        val raw = fetchSaavnSearchPage(query, page)
+        val filtered = raw.filter { TrackQualityFilter.isRealSong(it, query) }.toMutableList()
+        val seenIds = filtered.mapTo(mutableSetOf()) { it.id }
+
+        if (page == 1) {
+            val cleaned = TrackQualityFilter.cleanSearchQuery(query)
+            if (filtered.size < 5 && cleaned.isNotBlank() && !cleaned.equals(query, ignoreCase = true)) {
+                fetchSaavnSearchPage(cleaned, 1).forEach { song ->
+                    if (TrackQualityFilter.isRealSong(song, query) && seenIds.add(song.id)) {
+                        filtered.add(song)
+                    }
+                }
+            }
+            // Multi-endpoint boost: autocomplete catches songs missed by search.getResults
+            if (filtered.size < 14 && query.trim().length >= 2) {
+                fetchSaavnAutocompleteSongs(query).forEach { song ->
+                    if (TrackQualityFilter.isRealSong(song, query) && seenIds.add(song.id)) {
+                        filtered.add(song)
+                    }
+                }
+            }
+            // Album expansion for soundtrack/album queries when results are still thin
+            if (filtered.size < 10 && query.trim().length >= 3) {
+                fetchSaavnTopAlbumSongs(query).forEach { song ->
+                    if (TrackQualityFilter.isRealSong(song, query) && seenIds.add(song.id)) {
+                        filtered.add(song)
+                    }
+                }
+            }
+        }
+        filtered
+    }
+
+    private suspend fun fetchSaavnSearchPage(query: String, page: Int): List<Song> {
         val list = mutableListOf<Song>()
         try {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
@@ -261,10 +328,14 @@ class JioSaavnRepository(private val context: Context? = null) {
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
                 .header("Accept", "application/json")
+                .header("Accept-Language", "en-US,en;q=0.9,hi;q=0.8")
                 .build()
 
-            val response = client.newCall(request).execute()
-            val jsonString = response.body?.string() ?: return@withContext emptyList()
+            val jsonString = client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return emptyList()
+                response.body?.string()
+            } ?: return emptyList()
+
             val root = JsonParser.parseString(jsonString)
             val resultsArray: JsonArray? = if (root.isJsonObject) {
                 val obj = root.asJsonObject
@@ -280,17 +351,166 @@ class JioSaavnRepository(private val context: Context? = null) {
 
             if (resultsArray != null) {
                 for (i in 0 until resultsArray.size()) {
-                    val song = parseSongObject(resultsArray.get(i).asJsonObject)
+                    val el = resultsArray.get(i)
+                    if (!el.isJsonObject) continue
+                    val song = parseSongObject(el.asJsonObject)
                     if (song != null) {
                         list.add(song)
                         cacheSongAttributes(song)
                     }
                 }
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Exception) {
         }
-        list
+        return list
+    }
+
+    private suspend fun fetchSaavnAutocompleteSongs(query: String): List<Song> {
+        val list = mutableListOf<Song>()
+        try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val url = "https://www.jiosaavn.com/api.php?__call=autocomplete.get&query=$encoded&_format=json&_marker=0&api_version=4&ctx=web6dot0"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                .header("Accept", "application/json")
+                .build()
+            val body = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                resp.body?.string()
+            } ?: return emptyList()
+
+            val songsData = JsonParser.parseString(body).asJsonObject
+                .getAsJsonObject("songs")
+                ?.getAsJsonArray("data") ?: return emptyList()
+
+            val ids = mutableListOf<String>()
+            for (i in 0 until songsData.size()) {
+                songsData.get(i).asJsonObject.get("id")?.asString?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+            }
+            if (ids.isEmpty()) return emptyList()
+
+            val detailsUrl = "https://www.jiosaavn.com/api.php?__call=song.getDetails&pids=${ids.joinToString(",")}&_format=json&_marker=0&api_version=4&ctx=web6dot0"
+            val detailsReq = Request.Builder()
+                .url(detailsUrl)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                .header("Accept", "application/json")
+                .build()
+            val detailsBody = client.newCall(detailsReq).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                resp.body?.string()
+            } ?: return emptyList()
+
+            val rootObj = JsonParser.parseString(detailsBody).asJsonObject
+            val songsArr = rootObj.getAsJsonArray("songs")
+            if (songsArr != null) {
+                for (i in 0 until songsArr.size()) {
+                    parseSongObject(songsArr.get(i).asJsonObject)?.let {
+                        list.add(it)
+                        cacheSongAttributes(it)
+                    }
+                }
+            } else {
+                for (entry in rootObj.entrySet()) {
+                    if (entry.value.isJsonObject) {
+                        parseSongObject(entry.value.asJsonObject)?.let {
+                            list.add(it)
+                            cacheSongAttributes(it)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+
+    private suspend fun fetchSaavnTopAlbumSongs(query: String): List<Song> {
+        val list = mutableListOf<Song>()
+        try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val albumSearchUrl = "https://www.jiosaavn.com/api.php?__call=search.getAlbumResults&q=$encoded&p=1&n=3&_format=json&_marker=0&api_version=4&ctx=web6dot0"
+            val req = Request.Builder()
+                .url(albumSearchUrl)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                .header("Accept", "application/json")
+                .build()
+            val body = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                resp.body?.string()
+            } ?: return emptyList()
+
+            val albums = JsonParser.parseString(body).asJsonObject.getAsJsonArray("results") ?: return emptyList()
+            val topAlbumId = albums.firstOrNull()?.asJsonObject?.get("id")?.asString ?: return emptyList()
+
+            val albumDetailsUrl = "https://www.jiosaavn.com/api.php?__call=content.getAlbumDetails&albumid=$topAlbumId&_format=json&_marker=0&api_version=4&ctx=web6dot0"
+            val detailsReq = Request.Builder()
+                .url(albumDetailsUrl)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                .header("Accept", "application/json")
+                .build()
+            val detailsBody = client.newCall(detailsReq).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                resp.body?.string()
+            } ?: return emptyList()
+
+            val albumObj = JsonParser.parseString(detailsBody).asJsonObject
+            val songsArr = albumObj.getAsJsonArray("list") ?: albumObj.getAsJsonArray("songs") ?: return emptyList()
+            for (i in 0 until songsArr.size()) {
+                val el = songsArr.get(i)
+                if (!el.isJsonObject) continue
+                parseSongObject(el.asJsonObject)?.let {
+                    list.add(it)
+                    cacheSongAttributes(it)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+
+    /**
+     * Unified search with YouTube Music as primary source and JioSaavn as fallback.
+     * Filters out ringtones/caller tunes/non-song junk and deduplicates smartly.
+     */
+    suspend fun searchSongsUnified(
+        query: String,
+        page: Int = 1,
+        sourceFilter: String = "ALL"
+    ): List<Song> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return@withContext emptyList()
+
+        val filter = sourceFilter.uppercase()
+        if (filter == "YTMUSIC") {
+            return@withContext TrackQualityFilter.mergeAndRank(
+                multiSourceEngine.searchYouTubeMusic(trimmed, limit = 30),
+                trimmed,
+                maxResults = 40
+            )
+        }
+        if (filter == "HIFI" || filter == "JIOSAAVN") {
+            return@withContext TrackQualityFilter.mergeAndRank(searchSongs(trimmed, page), trimmed, maxResults = 40)
+        }
+
+        // Pagination pages > 1 append deeper JioSaavn fallback results cleanly
+        if (page > 1) {
+            return@withContext TrackQualityFilter.mergeAndRank(searchSongs(trimmed, page), trimmed, maxResults = 35)
+        }
+
+        coroutineScope {
+            val ytmDeferred = async { runCatching { multiSourceEngine.searchYouTubeMusic(trimmed, limit = 30) }.getOrDefault(emptyList()) }
+            val saavnDeferred = async { runCatching { searchSongs(trimmed, 1) }.getOrDefault(emptyList()) }
+
+            val ytmTracks = ytmDeferred.await()
+            val saavnTracks = saavnDeferred.await()
+
+            val pool = mutableListOf<Song>()
+            pool.addAll(ytmTracks)
+            pool.addAll(saavnTracks)
+
+            TrackQualityFilter.mergeAndRank(pool, trimmed, maxResults = 55)
+        }
     }
 
     suspend fun getRadioRecommendations(seedSong: Song, moodHint: String = ""): List<Song> = withContext(Dispatchers.IO) {
@@ -301,7 +521,7 @@ class JioSaavnRepository(private val context: Context? = null) {
         val seenFingerprints = mutableSetOf<String>()
         seenFingerprints.add(seedFingerprint)
 
-        // 1. YouTube Music Automix ("RDAMVM" algorithm)
+        // 1. YouTube Music Automix ("RDAMVM" algorithm) — primary source directly
         try {
             val ytVideoId = ytRadioEngine.resolveVideoId(seedSong.title, seedSong.artist, moodHint)
             if (!ytVideoId.isNullOrBlank()) {
@@ -310,13 +530,23 @@ class JioSaavnRepository(private val context: Context? = null) {
 
                 for (ytTrack in radioResult.tracks) {
                     if (pool.size >= 25) break
-                    val searchMatches = searchSongs("${ytTrack.title} ${ytTrack.artist}")
-                    val bestMatch = searchMatches.firstOrNull { candidate ->
-                        shouldAcceptCandidate(candidate, seedFingerprint, seenTrackIds, seenFingerprints)
-                    }
-                    if (bestMatch != null) {
-                        pool.add(bestMatch)
-                        cacheSongAttributes(bestMatch)
+                    if (ytTrack.videoId.isBlank()) continue
+                    val ytmSong = Song(
+                        id = "ytm_${ytTrack.videoId}",
+                        title = TrackQualityFilter.cleanDisplayTitle(ytTrack.title),
+                        artist = ytTrack.artist.replace(" - Topic", "").trim(),
+                        album = "YouTube Music",
+                        thumbnailUrl = "https://i.ytimg.com/vi/${ytTrack.videoId}/hqdefault.jpg",
+                        durationText = "3:30",
+                        encryptedMediaUrl = "",
+                        language = "global",
+                        mediaUrl = "ytm://${ytTrack.videoId}",
+                        source = "ytmusic"
+                    )
+                    if (TrackQualityFilter.isRealSong(ytmSong) &&
+                        shouldAcceptCandidate(ytmSong, seedFingerprint, seenTrackIds, seenFingerprints)
+                    ) {
+                        pool.add(ytmSong)
                     }
                 }
             }
@@ -521,8 +751,38 @@ class JioSaavnRepository(private val context: Context? = null) {
         val userPrefQuality = context?.getSharedPreferences("melo_vault", Context.MODE_PRIVATE)
             ?.getString("pref_streaming_quality", "Data Saver") ?: "Data Saver"
 
-        val isHighQuality = userPrefQuality.contains("High", ignoreCase = true) ||
-            userPrefQuality.contains("320")
+        val qualityTier = when {
+            userPrefQuality.contains("High", ignoreCase = true) || userPrefQuality.contains("320") -> "high"
+            userPrefQuality.contains("Normal", ignoreCase = true) || userPrefQuality.contains("160") -> "normal"
+            else -> "low"
+        }
+
+        // 1. YouTube Music track (PRIMARY -> fall back to JioSaavn only if YT Music fails)
+        if (song.id.startsWith("ytm_") || song.source == "ytmusic") {
+            val videoId = song.id.removePrefix("ytm_").ifBlank {
+                song.mediaUrl?.removePrefix("ytm://").orEmpty()
+            }
+            if (videoId.isNotBlank()) {
+                multiSourceEngine.resolveYouTubeStreamUrl(videoId, qualityTier)?.let { return@withContext it }
+            }
+            // Fallback to JioSaavn when YT Music stream cannot be resolved
+            val saavnFallback = runCatching {
+                val targetFp = TrackQualityFilter.fingerprint(song)
+                fetchSaavnSearchPage("${song.title} ${song.artist}", 1).firstOrNull { candidate ->
+                    TrackQualityFilter.fingerprint(candidate) == targetFp &&
+                        !candidate.encryptedMediaUrl.isNullOrBlank()
+                }
+            }.getOrNull()
+            if (saavnFallback != null) {
+                getRemoteDecryptedUrl(saavnFallback)?.let { return@withContext applyPreferredBitrate(it) }
+            }
+            return@withContext null
+        }
+
+        // 2. Direct non-encrypted mediaUrl fallback if already populated
+        if (song.encryptedMediaUrl.isNullOrBlank() && !song.mediaUrl.isNullOrBlank() && song.mediaUrl.startsWith("https://")) {
+            return@withContext song.mediaUrl
+        }
 
         val cached = db?.songDao()?.getSongById(song.id)
         if (cached != null) {
@@ -563,7 +823,21 @@ class JioSaavnRepository(private val context: Context? = null) {
                 )
             )
 
-            return@withContext if (isHighQuality) url320 else url96
+            return@withContext when (qualityTier) {
+                "high" -> url320
+                "normal" -> url160
+                else -> url96
+            }
+        }
+
+        // 4. Automatic cross-source fallback: JioSaavn failed -> resolve via YouTube Music
+        val fallbackYt = runCatching {
+            multiSourceEngine.searchYouTubeMusic("${song.title} ${song.artist}", limit = 3)
+                .firstOrNull { TrackQualityFilter.isRealSong(it, song.title) }
+        }.getOrNull()
+        if (fallbackYt != null) {
+            val videoId = fallbackYt.id.removePrefix("ytm_")
+            multiSourceEngine.resolveYouTubeStreamUrl(videoId, qualityTier)?.let { return@withContext it }
         }
         null
     }
@@ -573,6 +847,17 @@ class JioSaavnRepository(private val context: Context? = null) {
      * falling back gracefully if the requested bitrate is unavailable on the CDN.
      */
     suspend fun getStreamUrlForDownloadQuality(song: Song, bitrateKbps: Int): String? = withContext(Dispatchers.IO) {
+        if (song.id.startsWith("ytm_") || song.source == "ytmusic") {
+            val videoId = song.id.removePrefix("ytm_").ifBlank {
+                song.mediaUrl?.removePrefix("ytm://").orEmpty()
+            }
+            if (videoId.isNotBlank()) {
+                multiSourceEngine.resolveYouTubeStreamUrl(
+                    videoId = videoId,
+                    preferHighQuality = bitrateKbps >= 160
+                )?.let { return@withContext it }
+            }
+        }
         val cached = db?.songDao()?.getSongById(song.id)
         val baseUrl = cached?.streamUrl320?.takeIf { it.isNotBlank() }
             ?: cached?.streamUrl160?.takeIf { it.isNotBlank() }
@@ -621,10 +906,18 @@ class JioSaavnRepository(private val context: Context? = null) {
             "kirtan", "bhakti", "hanuman", "gayatri", "mata rani", "shri krishna",
             "shiv tandav", "ganesh", "navratri", "ringtone", "karaoke", "dialogue"
         )
-        val perQueryLists = queries.shuffled().map { q ->
-            val randomPage = (1..2).random()
-            val primary = searchSongs(q, page = randomPage)
-            if (primary.isNotEmpty()) primary else searchSongs(q, page = 1)
+        val perQueryLists = coroutineScope {
+            queries.shuffled().map { q ->
+                async {
+                    val ytmList = runCatching {
+                        multiSourceEngine.searchYouTubeMusic(q, limit = 16)
+                    }.getOrDefault(emptyList())
+                    val randomPage = (1..2).random()
+                    val primary = searchSongs(q, page = randomPage)
+                    val saavnList = if (primary.isNotEmpty()) primary else searchSongs(q, page = 1)
+                    ytmList + saavnList
+                }
+            }.awaitAll()
         }
         val merged = mutableListOf<Song>()
         val seenIds = mutableSetOf<String>()
@@ -634,6 +927,7 @@ class JioSaavnRepository(private val context: Context? = null) {
         for (i in 0 until maxLen) {
             for (list in perQueryLists) {
                 val song = list.getOrNull(i) ?: continue
+                if (!TrackQualityFilter.isRealSong(song)) continue
                 if (!seenIds.add(song.id)) continue
                 val normTitle = normalizeTitle(song.title)
                 if (normTitle.isNotBlank() && !seenTitles.add(normTitle)) continue
@@ -794,23 +1088,111 @@ class JioSaavnRepository(private val context: Context? = null) {
         val cleanTitle = cleanTitleForLyrics(song.title)
         val cleanArtist = cleanArtistForLyrics(song.artist)
         val durationSec = parseDurationSeconds(song.durationText)
+        val isPlaceholderDuration = song.durationText.trim() == "3:30" || song.durationText.trim() == "210"
+        val effectiveDurationSec = if (isPlaceholderDuration) 0 else durationSec
+        val isYtmTrack = song.id.startsWith("ytm_") || song.source == "ytmusic"
 
-        // 1. Try exact match with duration
-        var result = fetchLrclibExact(cleanTitle, cleanArtist, durationSec)
-
-        // 2. Try fuzzy search prioritizing synced lyrics with matching duration
-        if (result.isEmpty()) {
-            result = fetchLrclibFuzzy(cleanTitle, cleanArtist, durationSec)
+        // Helper: detect half/truncated lyrics (too few lines or ends far before track end)
+        fun isLikelyIncomplete(lines: List<LyricLine>): Boolean {
+            if (lines.size < 10) return true
+            val syncedTimes = lines.filter { it.time >= 0f }.map { it.time }
+            if (syncedTimes.isNotEmpty() && effectiveDurationSec > 90) {
+                val lastTs = syncedTimes.maxOrNull() ?: 0f
+                if (lastTs < effectiveDurationSec * 0.55f) return true
+            }
+            return false
         }
 
-        // 3. Try title-only search if composite artist credits caused a miss
-        if (result.isEmpty()) {
-            result = fetchLrclibFuzzy(cleanTitle, "", durationSec)
+        // 1. Try YouTube Music native lyrics first for YT Music tracks
+        val ytmLyrics = if (isYtmTrack) {
+            val videoId = song.id.removePrefix("ytm_").ifBlank {
+                song.mediaUrl?.removePrefix("ytm://").orEmpty()
+            }
+            if (videoId.isNotBlank()) fetchYouTubeMusicLyrics(videoId) else emptyList()
+        } else {
+            emptyList()
         }
 
-        // 4. Fallback to JioSaavn native lyrics (marked unsynced with time = -1f)
-        if (result.isEmpty() && song.id.isNotBlank()) {
-            result = fetchJioSaavnNativeLyrics(song.id)
+        if (ytmLyrics.any { it.time >= 0f } && !isLikelyIncomplete(ytmLyrics)) {
+            lyricsMemoryCache[song.id] = ytmLyrics
+            return@withContext ytmLyrics
+        }
+
+        // 2. Try LRCLIB exact match (synced lyrics preferred)
+        var bestSynced: List<LyricLine> = emptyList()
+        var bestPlain: List<LyricLine> = ytmLyrics
+
+        val exact = fetchLrclibExact(cleanTitle, cleanArtist, effectiveDurationSec)
+        if (exact.any { it.time >= 0f }) {
+            if (!isLikelyIncomplete(exact)) {
+                lyricsMemoryCache[song.id] = exact
+                return@withContext exact
+            }
+            bestSynced = exact
+        } else if (exact.size > bestPlain.size) {
+            bestPlain = exact
+        }
+
+        // 3. Try LRCLIB smart fuzzy search (handles missing/different durations & composite credits)
+        val fuzzy = fetchLrclibFuzzy(cleanTitle, cleanArtist, effectiveDurationSec)
+        if (fuzzy.any { it.time >= 0f }) {
+            if (!isLikelyIncomplete(fuzzy) || fuzzy.size > bestSynced.size) {
+                bestSynced = fuzzy
+            }
+        } else if (fuzzy.size > bestPlain.size) {
+            bestPlain = fuzzy
+        }
+
+        // 4. Try title-only LRCLIB search if still empty or incomplete
+        if ((bestSynced.isEmpty() || isLikelyIncomplete(bestSynced)) && cleanTitle.length >= 3) {
+            val titleOnly = fetchLrclibFuzzy(cleanTitle, "", effectiveDurationSec)
+            if (titleOnly.any { it.time >= 0f }) {
+                if (!isLikelyIncomplete(titleOnly) || titleOnly.size > bestSynced.size) {
+                    bestSynced = titleOnly
+                }
+            } else if (titleOnly.size > bestPlain.size) {
+                bestPlain = titleOnly
+            }
+        }
+
+        // If we have complete synced lyrics, return them right away
+        if (bestSynced.isNotEmpty() && !isLikelyIncomplete(bestSynced)) {
+            lyricsMemoryCache[song.id] = bestSynced
+            return@withContext bestSynced
+        }
+
+        // 5. Fallback to JioSaavn native lyrics (for JioSaavn IDs directly OR via quick ID lookup for ytm_ tracks)
+        if (bestPlain.size < 12) {
+            val saavnId = if (!isYtmTrack) {
+                song.id
+            } else {
+                runCatching {
+                    fetchSaavnSearchPage("$cleanTitle $cleanArtist".trim(), 1)
+                        .firstOrNull { TrackQualityFilter.isRealSong(it, cleanTitle) }?.id
+                }.getOrNull().orEmpty()
+            }
+            if (saavnId.isNotBlank()) {
+                val saavnLyrics = fetchJioSaavnNativeLyrics(saavnId)
+                if (saavnLyrics.size > bestPlain.size) {
+                    bestPlain = saavnLyrics
+                }
+            }
+        }
+
+        // 6. Final fallback: lyrics.ovh plain lyrics
+        if (bestPlain.size < 12 && cleanTitle.isNotBlank() && cleanArtist.isNotBlank()) {
+            val ovhLyrics = fetchLyricsOvh(cleanTitle, cleanArtist)
+            if (ovhLyrics.size > bestPlain.size) {
+                bestPlain = ovhLyrics
+            }
+        }
+
+        // Pick best complete lyrics: prefer full plain over a truncated half-song synced file
+        val result = when {
+            bestSynced.isNotEmpty() && !isLikelyIncomplete(bestSynced) -> bestSynced
+            bestPlain.size >= bestSynced.size + 6 -> bestPlain
+            bestSynced.isNotEmpty() -> bestSynced
+            else -> bestPlain
         }
 
         if (result.isNotEmpty()) {
@@ -820,11 +1202,133 @@ class JioSaavnRepository(private val context: Context? = null) {
         result
     }
 
+    private fun fetchYouTubeMusicLyrics(videoId: String): List<LyricLine> {
+        return try {
+            val clientContext = JsonObject().apply {
+                add("client", JsonObject().apply {
+                    addProperty("clientName", "WEB_REMIX")
+                    addProperty("clientVersion", "1.20260213.01.00")
+                    addProperty("hl", "en")
+                    addProperty("gl", "IN")
+                })
+            }
+
+            // Step A: call /next to get the Lyrics tab browseId
+            val nextPayload = JsonObject().apply {
+                add("context", clientContext)
+                addProperty("videoId", videoId)
+            }
+            val nextReq = Request.Builder()
+                .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0")
+                .header("Content-Type", "application/json")
+                .header("X-YouTube-Client-Name", "67")
+                .header("X-YouTube-Client-Version", "1.20260213.01.00")
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .post(nextPayload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            val nextBody = client.newCall(nextReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            } ?: return emptyList()
+
+            val nextRoot = JsonParser.parseString(nextBody).asJsonObject
+            val tabs = nextRoot.getAsJsonObject("contents")
+                ?.getAsJsonObject("singleColumnMusicWatchNextResultsRenderer")
+                ?.getAsJsonObject("tabbedRenderer")
+                ?.getAsJsonObject("watchNextTabbedResultsRenderer")
+                ?.getAsJsonArray("tabs") ?: return emptyList()
+
+            var lyricsBrowseId: String? = null
+            for (i in 0 until tabs.size()) {
+                val tab = tabs[i].asJsonObject.getAsJsonObject("tabRenderer") ?: continue
+                val title = tab.get("title")?.asString.orEmpty()
+                if (title.equals("Lyrics", ignoreCase = true)) {
+                    lyricsBrowseId = tab.getAsJsonObject("endpoint")
+                        ?.getAsJsonObject("browseEndpoint")
+                        ?.get("browseId")?.asString
+                    break
+                }
+            }
+            if (lyricsBrowseId.isNullOrBlank()) return emptyList()
+
+            // Step B: call /browse with the Lyrics browseId
+            val browsePayload = JsonObject().apply {
+                add("context", clientContext)
+                addProperty("browseId", lyricsBrowseId)
+            }
+            val browseReq = Request.Builder()
+                .url("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0")
+                .header("Content-Type", "application/json")
+                .header("X-YouTube-Client-Name", "67")
+                .header("X-YouTube-Client-Version", "1.20260213.01.00")
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .post(browsePayload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            val browseBody = client.newCall(browseReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            } ?: return emptyList()
+
+            val browseRoot = JsonParser.parseString(browseBody).asJsonObject
+            val sectionList = browseRoot.getAsJsonObject("contents")
+                ?.getAsJsonObject("sectionListRenderer")
+                ?.getAsJsonArray("contents") ?: return emptyList()
+
+            for (i in 0 until sectionList.size()) {
+                val shelf = sectionList[i].asJsonObject
+                    .getAsJsonObject("musicDescriptionShelfRenderer") ?: continue
+                val runs = shelf.getAsJsonObject("description")?.getAsJsonArray("runs") ?: continue
+                val text = buildString {
+                    for (j in 0 until runs.size()) {
+                        runs[j].asJsonObject.get("text")?.asString?.let { append(it) }
+                    }
+                }.trim()
+                if (text.isNotBlank()) {
+                    return text.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .map { LyricLine(-1f, it) }
+                }
+            }
+            emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun fetchLyricsOvh(title: String, artist: String): List<LyricLine> {
+        return try {
+            val encArtist = URLEncoder.encode(artist, "UTF-8").replace("+", "%20")
+            val encTitle = URLEncoder.encode(title, "UTF-8").replace("+", "%20")
+            val req = Request.Builder()
+                .url("https://api.lyrics.ovh/v1/$encArtist/$encTitle")
+                .header("User-Agent", "MeloMusic-App/2.0")
+                .build()
+            val body = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            } ?: return emptyList()
+            val raw = JsonParser.parseString(body).asJsonObject.get("lyrics")?.asString.orEmpty()
+            raw.lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("Paroles de la chanson", ignoreCase = true) }
+                .map { LyricLine(-1f, it) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private fun cleanTitleForLyrics(rawTitle: String): String {
         return rawTitle
             .replace(Regex("""\s*[(\[{].*?[)\]}]"""), "")
-            .replace(Regex("""(?i)\b(from\s+".*?"|from\s+'.*?'|hindi|punjabi|tamil|telugu|malayalam|remix|lofi|slowed|reverb|version|video|audio|official|full\s+song)\b"""), "")
-            .replace(Regex("""[-|].*$"""), "")
+            .replace(Regex("""(?i)\b(from\s+".*?"|from\s+'.*?'|hindi|punjabi|tamil|telugu|malayalam|remix|lofi|slowed|reverb|version|video|audio|official|full\s+song|lyrical|lyrics)\b"""), "")
+            .replace(Regex("""\s+[-|]\s+.*$"""), "")
             .replace(Regex("""[^a-zA-Z0-9\s']"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
@@ -832,6 +1336,7 @@ class JioSaavnRepository(private val context: Context? = null) {
 
     private fun cleanArtistForLyrics(rawArtist: String): String {
         return rawArtist
+            .replace(" - Topic", "")
             .split(",", "&", "/", "feat.", "ft.", "and", ";")
             .map { it.trim() }
             .firstOrNull { it.isNotBlank() } ?: rawArtist
@@ -860,14 +1365,15 @@ class JioSaavnRepository(private val context: Context? = null) {
                 .header("User-Agent", "MeloMusic-App/2.0")
                 .build()
 
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) return emptyList()
+            val jsonString = client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                response.body?.string()
+            } ?: return emptyList()
 
-            val jsonString = response.body?.string() ?: return emptyList()
             val json = JsonParser.parseString(jsonString).asJsonObject
             if (durationSec > 30 && json.has("duration") && !json.get("duration").isJsonNull) {
                 val apiDur = json.get("duration").asInt
-                if (abs(apiDur - durationSec) > 8) return emptyList()
+                if (abs(apiDur - durationSec) > 15) return emptyList()
             }
             parseLrclibObject(json)
         } catch (_: Exception) {
@@ -886,40 +1392,68 @@ class JioSaavnRepository(private val context: Context? = null) {
                 .header("User-Agent", "MeloMusic-App/2.0")
                 .build()
 
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) return emptyList()
+            val jsonString = client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                response.body?.string()
+            } ?: return emptyList()
 
-            val jsonString = response.body?.string() ?: return emptyList()
             val array = JsonParser.parseString(jsonString).asJsonArray
             if (array.size() == 0) return emptyList()
 
-            var bestSyncedItem: JsonObject? = null
-            var bestSyncedDelta = Int.MAX_VALUE
-            var fallbackPlainItem: JsonObject? = null
+            val normTitle = title.lowercase().trim()
+            val normArtist = artist.lowercase().trim()
+            val titleTokens = normTitle.split(" ").filter { it.length > 1 }.toSet()
+
+            var bestItem: JsonObject? = null
+            var bestScore = Int.MIN_VALUE
 
             for (i in 0 until array.size()) {
                 val item = array.get(i).asJsonObject
                 val hasSynced = item.has("syncedLyrics") && !item.get("syncedLyrics").isJsonNull && item.get("syncedLyrics").asString.isNotBlank()
                 val hasPlain = item.has("plainLyrics") && !item.get("plainLyrics").isJsonNull && item.get("plainLyrics").asString.isNotBlank()
+                if (!hasSynced && !hasPlain) continue
+
+                val itemTitle = item.get("trackName")?.asString.orEmpty().lowercase()
+                val itemArtist = item.get("artistName")?.asString.orEmpty().lowercase()
                 val itemDuration = if (item.has("duration") && !item.get("duration").isJsonNull) item.get("duration").asInt else durationSec
                 val delta = if (durationSec > 30) abs(itemDuration - durationSec) else 0
 
-                if (hasSynced && delta < bestSyncedDelta) {
-                    bestSyncedDelta = delta
-                    bestSyncedItem = item
+                // Don't hard-drop valid tracks with different intro/outro lengths — score them instead
+                var score = 0
+                if (hasSynced) score += 50
+                if (itemTitle == normTitle) score += 60
+                else if (itemTitle.contains(normTitle) || normTitle.contains(itemTitle)) score += 35
+                else if (titleTokens.isNotEmpty()) {
+                    val overlap = titleTokens.count { itemTitle.contains(it) }
+                    if (overlap == 0) continue
+                    score += overlap * 12
                 }
-                if (fallbackPlainItem == null && hasPlain && delta <= 12) {
-                    fallbackPlainItem = item
+                if (normArtist.isNotBlank()) {
+                    if (itemArtist.contains(normArtist) || normArtist.contains(itemArtist)) score += 45
+                    else score -= 10
+                }
+                if (durationSec > 30) {
+                    score += when {
+                        delta <= 10 -> 25
+                        delta <= 25 -> 12
+                        delta <= 45 -> 0
+                        else -> -15
+                    }
+                }
+                // Favor fuller lyric entries over truncated/half-song snippets
+                val rawText = if (hasSynced) item.get("syncedLyrics").asString else item.get("plainLyrics").asString
+                val lineCount = rawText.lines().count { it.isNotBlank() }
+                if (lineCount >= 20) score += 18
+                else if (lineCount >= 12) score += 8
+                else score -= 12
+
+                if (score > bestScore) {
+                    bestScore = score
+                    bestItem = item
                 }
             }
 
-            if (bestSyncedItem != null && bestSyncedDelta <= 8) {
-                return parseLrclibObject(bestSyncedItem)
-            }
-            if (fallbackPlainItem != null) {
-                return parseLrclibObject(fallbackPlainItem)
-            }
-            emptyList()
+            if (bestItem != null && bestScore >= 40) parseLrclibObject(bestItem) else emptyList()
         } catch (_: Exception) {
             emptyList()
         }
@@ -996,6 +1530,184 @@ class JioSaavnRepository(private val context: Context? = null) {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    // =========================================================================
+    // ARTIST DETAILS (YT Music top songs primary + JioSaavn portrait & albums)
+    // =========================================================================
+
+    suspend fun fetchArtistDetails(rawArtistName: String): ArtistDetailData = withContext(Dispatchers.IO) {
+        val cleanName = rawArtistName
+            .replace(" - Topic", "")
+            .split(",", "&", "/", "feat.", "ft.", ";")
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() }
+            ?: rawArtistName.trim()
+
+        coroutineScope {
+            val ytmArtistDeferred = async {
+                runCatching { multiSourceEngine.fetchYouTubeArtistDetails(cleanName) }.getOrNull()
+            }
+            val topSearchDeferred = async {
+                runCatching { searchSongsUnified("$cleanName", page = 1) }.getOrDefault(emptyList())
+            }
+
+            val ytmArtist = ytmArtistDeferred.await()
+            val searchSongs = topSearchDeferred.await()
+
+            // Build exactly up to 20 top songs: YT Music shelf first, topped up by search
+            val mergedSongs = mutableListOf<Song>()
+            val seenIds = mutableSetOf<String>()
+            ytmArtist?.topSongs.orEmpty().forEach { s ->
+                if (mergedSongs.size < 20 && seenIds.add(s.id)) mergedSongs.add(s)
+            }
+            searchSongs.forEach { s ->
+                if (mergedSongs.size < 20 && seenIds.add(s.id)) mergedSongs.add(s)
+            }
+
+            // If YT Music gave exact photo & albums, use them directly
+            if (ytmArtist != null && ytmArtist.imageUrl.isNotBlank() &&
+                (ytmArtist.albums.isNotEmpty() || ytmArtist.singlesAndEps.isNotEmpty())
+            ) {
+                return@coroutineScope ArtistDetailData(
+                    name = ytmArtist.name.ifBlank { cleanName },
+                    imageUrl = ytmArtist.imageUrl,
+                    subtitle = ytmArtist.subtitle.ifBlank { "Artist" },
+                    topSongs = mergedSongs,
+                    albums = ytmArtist.albums,
+                    singlesAndEps = ytmArtist.singlesAndEps,
+                    similarArtists = ytmArtist.similarArtists,
+                    about = ytmArtist.about
+                )
+            }
+
+            // Fallback to JioSaavn only for missing portrait or missing albums
+            val (saavnPhoto, saavnSubtitle, saavnAlbums) = runCatching {
+                fetchArtistMetaAndAlbumsFromSaavn(cleanName)
+            }.getOrDefault(Triple("", "Artist", emptyList()))
+
+            val finalPhoto = ytmArtist?.imageUrl.orEmpty()
+                .ifBlank { saavnPhoto }
+                .ifBlank { mergedSongs.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl.orEmpty() }
+
+            val finalAlbums = when {
+                !ytmArtist?.albums.isNullOrEmpty() -> ytmArtist!!.albums
+                saavnAlbums.isNotEmpty() -> saavnAlbums
+                else -> mergedSongs
+                    .filter { it.album.isNotBlank() && !it.album.equals("Single", ignoreCase = true) }
+                    .distinctBy { it.album.lowercase() }
+                    .take(12)
+                    .map { s ->
+                        ArtistAlbumItem(
+                            id = "",
+                            title = s.album,
+                            year = s.year.orEmpty(),
+                            imageUrl = s.thumbnailUrl
+                        )
+                    }
+            }
+
+            ArtistDetailData(
+                name = ytmArtist?.name.orEmpty().ifBlank { cleanName },
+                imageUrl = finalPhoto,
+                subtitle = ytmArtist?.subtitle?.takeIf { it.isNotBlank() && it != "Artist" }
+                    ?: saavnSubtitle,
+                topSongs = mergedSongs,
+                albums = finalAlbums,
+                singlesAndEps = ytmArtist?.singlesAndEps.orEmpty(),
+                similarArtists = ytmArtist?.similarArtists.orEmpty(),
+                about = ytmArtist?.about.orEmpty()
+            )
+        }
+    }
+
+    private fun fetchArtistMetaAndAlbumsFromSaavn(artistName: String): Triple<String, String, List<ArtistAlbumItem>> {
+        var photoUrl = ""
+        var subtitle = "Artist"
+        val albums = mutableListOf<ArtistAlbumItem>()
+        try {
+            val encoded = URLEncoder.encode(artistName, "UTF-8")
+            val url = "https://www.jiosaavn.com/api.php?__call=autocomplete.get&query=$encoded&_format=json&_marker=0&ctx=web6dot0"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                .header("Accept", "application/json")
+                .build()
+            val body = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            } ?: return Triple("", "Artist", emptyList())
+
+            val root = JsonParser.parseString(body).asJsonObject
+            val artistsData = root.getAsJsonObject("artists")?.getAsJsonArray("data")
+            if (artistsData != null && artistsData.size() > 0) {
+                val match = artistsData.firstOrNull { el ->
+                    el.asJsonObject.get("title")?.asString.orEmpty()
+                        .equals(artistName, ignoreCase = true)
+                }?.asJsonObject ?: artistsData[0].asJsonObject
+
+                val rawImg = match.get("image")?.asString.orEmpty()
+                photoUrl = rawImg
+                    .replace("50x50", "500x500")
+                    .replace("150x150", "500x500")
+                    .replace("http://", "https://")
+                val desc = match.get("description")?.asString.orEmpty().trim()
+                if (desc.isNotBlank()) subtitle = cleanHtmlEntities(desc)
+            }
+
+            val albumsData = root.getAsJsonObject("albums")?.getAsJsonArray("data")
+            if (albumsData != null) {
+                for (i in 0 until albumsData.size()) {
+                    val obj = albumsData[i].asJsonObject
+                    val id = obj.get("id")?.asString.orEmpty()
+                    val title = cleanHtmlEntities(obj.get("title")?.asString.orEmpty())
+                    val moreInfo = obj.getAsJsonObject("more_info")
+                    val year = moreInfo?.get("year")?.asString
+                        ?: obj.get("year")?.asString.orEmpty()
+                    val img = obj.get("image")?.asString.orEmpty()
+                        .replace("50x50", "500x500")
+                        .replace("150x150", "500x500")
+                        .replace("http://", "https://")
+                    if (title.isNotBlank()) {
+                        albums.add(ArtistAlbumItem(id = id, title = title, year = year, imageUrl = img))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return Triple(photoUrl, subtitle, albums.take(12))
+    }
+
+    suspend fun fetchArtistThumbnail(artistName: String): String =
+        multiSourceEngine.fetchYouTubeArtistThumbnail(artistName)
+
+    suspend fun fetchAlbumTracksById(albumId: String, fallbackArtist: String = ""): List<Song> = withContext(Dispatchers.IO) {
+        if (albumId.isBlank()) return@withContext emptyList()
+        if (albumId.startsWith("MPREb_") || albumId.startsWith("OLAK5uy_")) {
+            val ytTracks = multiSourceEngine.fetchYouTubeAlbumTracks(albumId, fallbackArtist)
+            if (ytTracks.isNotEmpty()) return@withContext ytTracks
+        }
+        val list = mutableListOf<Song>()
+        try {
+            val req = Request.Builder()
+                .url("https://www.jiosaavn.com/api.php?__call=content.getAlbumDetails&albumid=$albumId&_format=json&_marker=0&api_version=4&ctx=web6dot0")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                .header("Accept", "application/json")
+                .build()
+            val body = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            } ?: return@withContext emptyList()
+            val obj = JsonParser.parseString(body).asJsonObject
+            val songsArr = obj.getAsJsonArray("list") ?: obj.getAsJsonArray("songs") ?: return@withContext emptyList()
+            for (i in 0 until songsArr.size()) {
+                val el = songsArr[i]
+                if (!el.isJsonObject) continue
+                parseSongObject(el.asJsonObject)?.let { list.add(it) }
+            }
+        } catch (_: Exception) {
+        }
+        list
     }
 
     private fun cleanHtmlEntities(input: String): String {

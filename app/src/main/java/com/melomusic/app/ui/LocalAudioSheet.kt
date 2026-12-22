@@ -149,7 +149,7 @@ fun LocalAudioModalSheet(
                         )
                         Text(
                             text = if (hasPermission) {
-                                "${tracks.size} local tracks • MP3 / FLAC / M4A"
+                                "${tracks.size} local tracks"
                             } else {
                                 "Music & Downloads audio scanner"
                             },
@@ -228,7 +228,7 @@ fun LocalAudioModalSheet(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Allow audio access to scan Music/ and Downloads/ for MP3, FLAC, M4A, and WAV files.",
+                        text = "Allow audio access to scan Music/ and Downloads/ for audio files.",
                         color = LocalMuted,
                         fontSize = 13.sp,
                         lineHeight = 19.sp
@@ -276,7 +276,7 @@ fun LocalAudioModalSheet(
                         modifier = Modifier.weight(1f),
                         decorationBox = { inner ->
                             if (searchQuery.isEmpty()) {
-                                Text("Search local MP3, FLAC, M4A…", color = LocalMuted, fontSize = 14.sp)
+                                Text("Search local tracks…", color = LocalMuted, fontSize = 14.sp)
                             } else {
                                 inner()
                             }
@@ -350,7 +350,7 @@ fun LocalAudioModalSheet(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (tracks.isEmpty()) "No MP3, FLAC, or M4A files found in Music/ or Downloads/"
+                            text = if (tracks.isEmpty()) "No local audio files found in Music/ or Downloads/"
                             else "No matching local tracks",
                             color = LocalMuted,
                             fontSize = 13.5.sp

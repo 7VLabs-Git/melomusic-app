@@ -353,7 +353,6 @@ fun PrivacyAndDataModalSheet(
                 icon = Icons.Rounded.PrivacyTip,
                 iconTint = MeloGold,
                 title = "Privacy Policy",
-                subtitle = "90-day cache limit, no tracking, no AI training",
                 onClick = { activeDoc = "privacy" }
             )
             Spacer(Modifier.height(10.dp))
@@ -362,7 +361,6 @@ fun PrivacyAndDataModalSheet(
                 icon = Icons.Rounded.Gavel,
                 iconTint = MeloGold,
                 title = "Terms of Service",
-                subtitle = "Personal use, no subscriptions, optional support",
                 onClick = { activeDoc = "terms" }
             )
             Spacer(Modifier.height(10.dp))
@@ -371,7 +369,6 @@ fun PrivacyAndDataModalSheet(
                 icon = Icons.Rounded.VerifiedUser,
                 iconTint = MeloGold,
                 title = "Open-Source Licenses",
-                subtitle = "Apache-2.0 & third-party library attributions",
                 onClick = { activeDoc = "licenses" }
             )
             Spacer(Modifier.height(10.dp))
@@ -380,7 +377,6 @@ fun PrivacyAndDataModalSheet(
                 icon = Icons.Rounded.Download,
                 iconTint = Color(0xFF66E3A4),
                 title = "Export My Data",
-                subtitle = "Save a JSON copy of your library & preferences",
                 onClick = {
                     onExportData()
                     Toast.makeText(context, "Data exported to Downloads", Toast.LENGTH_SHORT).show()
@@ -393,7 +389,6 @@ fun PrivacyAndDataModalSheet(
                 iconTint = Color(0xFFFF6B6B),
                 title = "Delete My Data",
                 titleColor = Color(0xFFFF6B6B),
-                subtitle = "Clear local library, cache, and account sync",
                 onClick = { confirmDelete = true }
             )
         }
@@ -439,7 +434,6 @@ private fun LegalSheetActionRow(
     icon: ImageVector,
     iconTint: Color,
     title: String,
-    subtitle: String,
     titleColor: Color = Color.White,
     onClick: () -> Unit
 ) {
@@ -452,16 +446,18 @@ private fun LegalSheetActionRow(
             .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
             Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, color = titleColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(2.dp))
-                Text(subtitle, color = Color(0xFFB8B8C8), fontSize = 12.sp)
-            }
+            Text(
+                title,
+                color = titleColor,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }

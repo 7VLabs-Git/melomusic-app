@@ -28,12 +28,21 @@ class YouTubeMusicRadioEngine(private val httpClient: OkHttpClient) {
     private fun getClientContext(): JsonObject {
         val client = JsonObject().apply {
             addProperty("clientName", "WEB_REMIX")
-            addProperty("clientVersion", "1.20241009.01.00")
+            addProperty("clientVersion", "1.20260213.01.00")
             addProperty("hl", "en")
             addProperty("gl", "IN")
         }
         return JsonObject().apply { add("client", client) }
     }
+
+    private fun Request.Builder.applyYtMusicHeaders(): Request.Builder = this
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0")
+        .header("X-Goog-Api-Format-Version", "1")
+        .header("X-YouTube-Client-Name", "67")
+        .header("X-YouTube-Client-Version", "1.20260213.01.00")
+        .header("X-Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .header("Origin", "https://music.youtube.com")
 
     /**
      * Resolves the YouTube Music video ID for a song given title and artist.
@@ -47,19 +56,19 @@ class YouTubeMusicRadioEngine(private val httpClient: OkHttpClient) {
             val payload = JsonObject().apply {
                 add("context", getClientContext())
                 addProperty("query", query)
-                addProperty("params", "Eg-KAQwIARAAGAAgACgAMABqChAEEAMQCRAFEAo%3D") // Music songs filter
+                addProperty("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ==") // Music songs filter (raw base64)
             }
 
             val request = Request.Builder()
-                .url("https://music.youtube.com/youtubei/v1/search")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-                .header("Referer", "https://music.youtube.com/")
-                .header("Origin", "https://music.youtube.com")
+                .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+                .applyYtMusicHeaders()
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
 
-            val response = httpClient.newCall(request).execute()
-            val body = response.body?.string() ?: return@withContext null
+            val body = httpClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                resp.body?.string()
+            } ?: return@withContext null
             val root = JsonParser.parseString(body).asJsonObject
 
             // Scan JSON for the first valid videoId

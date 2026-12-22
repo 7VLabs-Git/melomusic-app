@@ -90,7 +90,6 @@ fun DownloadQualityModalSheet(
                 icon = Icons.Rounded.HighQuality,
                 accent = DlGold,
                 title = "Extreme • 320 kbps",
-                subtitle = "Highest clarity AAC audio • Larger file size",
                 badge = "BEST",
                 onClick = { onSelectQuality(320) }
             )
@@ -99,7 +98,6 @@ fun DownloadQualityModalSheet(
                 icon = Icons.Rounded.GraphicEq,
                 accent = DlCyan,
                 title = "High • 160 kbps",
-                subtitle = "Crisp balanced sound • Recommended",
                 badge = null,
                 onClick = { onSelectQuality(160) }
             )
@@ -108,7 +106,6 @@ fun DownloadQualityModalSheet(
                 icon = Icons.Rounded.DataSaverOn,
                 accent = DlEmerald,
                 title = "Data Saver • 96 kbps",
-                subtitle = "Compact file • Fast download & low storage",
                 badge = null,
                 onClick = { onSelectQuality(96) }
             )
@@ -121,7 +118,6 @@ private fun QualityOptionRow(
     icon: ImageVector,
     accent: Color,
     title: String,
-    subtitle: String,
     badge: String?,
     onClick: () -> Unit
 ) {
@@ -174,12 +170,6 @@ private fun QualityOptionRow(
                     }
                 }
             }
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                color = DlTextMuted,
-                fontSize = 12.sp
-            )
         }
         Icon(
             imageVector = Icons.Rounded.Download,

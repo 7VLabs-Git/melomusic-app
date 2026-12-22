@@ -11,6 +11,8 @@ import com.melomusic.app.playback.PlaybackQueueManager
 import com.melomusic.app.playback.SleepTimerManager
 import com.melomusic.app.playback.formatSleepTimerCountdown
 import com.melomusic.app.ui.BuyMeAChaiDialog
+import com.melomusic.app.ui.AccountPushOverDrawer
+import com.melomusic.app.ui.ArtistDetailScene
 import com.melomusic.app.ui.DownloadQualityModalSheet
 import com.melomusic.app.ui.LegalCompliancePrefs
 import com.melomusic.app.ui.LegalConsentDialog
@@ -91,6 +93,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -113,7 +116,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -199,6 +205,7 @@ sealed class NavRoute {
     object RecentlyPlayed : NavRoute()
     object Downloads : NavRoute()
     object SoftwareUpdate : NavRoute()
+    data class ArtistDetail(val artistName: String) : NavRoute()
 }
 
 data class UserPlaylist(
@@ -283,7 +290,7 @@ class MainActivity : ComponentActivity() {
         saveVaultPayloadAsync("liked_songs", emptyList<Song>())
         saveVaultPayloadAsync("user_playlists", emptyList<UserPlaylist>())
         saveVaultPayloadAsync("recent_songs", emptyList<Song>())
-        Toast.makeText(this, "Signed out of Sanctuary Vault", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Signed out of MeloMusic", Toast.LENGTH_SHORT).show()
     }
 
     private val httpClient = OkHttpClient.Builder().followRedirects(true).build()
@@ -393,6 +400,7 @@ class MainActivity : ComponentActivity() {
     private var userProfileName by mutableStateOf<String?>(null)
     private var currentRoute by mutableStateOf<NavRoute>(NavRoute.Main)
     private var updateReturnRoute by mutableStateOf<NavRoute>(NavRoute.Main)
+    private var playlistReturnRoute by mutableStateOf<NavRoute>(NavRoute.Main)
     private var updateVersion by mutableStateOf<String?>(null)
     private var updateNotes by mutableStateOf("")
     private var updateUrl by mutableStateOf("")
@@ -1114,7 +1122,7 @@ class MainActivity : ComponentActivity() {
     private fun launchMoodOrMixRadio(query: String, label: String) {
         activeMoodOrMixJob?.cancel()
         activeMoodOrMixJob = lifecycleScope.launch {
-            val tracks = saavnRepository.searchSongs(query)
+            val tracks = saavnRepository.searchSongsUnified(query)
             if (tracks.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     playSongWithSmartRadio(tracks.first(), label)
@@ -1174,7 +1182,7 @@ class MainActivity : ComponentActivity() {
         Toast.makeText(this, "Starting $cleanArtist Radio...", Toast.LENGTH_SHORT).show()
         activeMoodOrMixJob?.cancel()
         activeMoodOrMixJob = lifecycleScope.launch {
-            val topTracks = saavnRepository.searchSongs("$cleanArtist Hits")
+            val topTracks = saavnRepository.searchSongsUnified("$cleanArtist Hits")
             if (topTracks.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     playSongWithSmartRadio(topTracks.first(), "Artist Radio")
@@ -1664,12 +1672,46 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun MeloRoot() {
         val context = LocalContext.current as Activity
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
         val playerState by player.state.collectAsState()
 
         var currentTab by remember { mutableStateOf(MeloTab.HOME) }
         var playerTier by remember { mutableStateOf(PlayerTier.MINI) }
 
+        fun dismissKeyboard() {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            val token = context.currentFocus?.windowToken ?: context.window?.decorView?.windowToken
+            if (token != null) {
+                imm?.hideSoftInputFromWindow(token, 0)
+            }
+        }
+
+        fun openArtistPage(rawArtistName: String) {
+            val clean = rawArtistName
+                .replace(" - Topic", "")
+                .split(",", "&", "/", "feat.", "ft.", ";")
+                .map { it.trim() }
+                .firstOrNull { it.isNotBlank() }
+                ?: rawArtistName.trim()
+            if (clean.isBlank()) return
+            dismissKeyboard()
+            playerTier = PlayerTier.MINI
+            currentRoute = NavRoute.ArtistDetail(clean)
+        }
+
+        LaunchedEffect(playerTier) {
+            if (playerTier != PlayerTier.MINI) {
+                dismissKeyboard()
+            }
+        }
+
         var showAccountSheet by remember { mutableStateOf(false) }
+        var showAccountDrawer by remember { mutableStateOf(false) }
+        var showDrawerPrivacyView by remember { mutableStateOf(false) }
+        var showAudioQualityPopup by remember { mutableStateOf(false) }
         var showPrivacyAndDataSheet by remember { mutableStateOf(false) }
         var showLocalAudioSheet by remember { mutableStateOf(false) }
         var showImportSheet by remember { mutableStateOf(false) }
@@ -1706,7 +1748,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(becauseArtistName) {
             val artist = becauseArtistName
             if (!artist.isNullOrBlank() && becauseRecommendations.isEmpty()) {
-                val rec = saavnRepository.searchSongs("$artist Hits")
+                val rec = saavnRepository.searchSongsUnified("$artist Hits")
                 if (rec.isNotEmpty()) becauseRecommendations = rec
             }
         }
@@ -1727,18 +1769,27 @@ class MainActivity : ComponentActivity() {
                 if (artistName.isNotBlank() && artistName != becauseArtistName) {
                     becauseArtistName = artistName
                     prefs.edit().putString("last_listened_artist", artistName).apply()
-                    val reco = saavnRepository.searchSongs("$artistName Hits")
+                    val reco = saavnRepository.searchSongsUnified("$artistName Hits")
                     if (reco.isNotEmpty()) becauseRecommendations = reco
                 }
             }
         }
 
         BackHandler(
-            enabled = playerTier != PlayerTier.MINI ||
+            enabled = showAccountDrawer ||
+                    playerTier != PlayerTier.MINI ||
                     currentRoute != NavRoute.Main ||
                     currentTab != MeloTab.HOME
         ) {
             when {
+                showAccountDrawer && showDrawerPrivacyView -> {
+                    showDrawerPrivacyView = false
+                }
+
+                showAccountDrawer -> {
+                    showAccountDrawer = false
+                }
+
                 playerTier == PlayerTier.CINEMATIC -> {
                     playerTier = PlayerTier.EXPANDED
                     context.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -1752,8 +1803,10 @@ class MainActivity : ComponentActivity() {
                     currentRoute = updateReturnRoute
                 }
 
-                currentRoute == NavRoute.SoftwareUpdate -> {
-                    currentRoute = updateReturnRoute
+                currentRoute is NavRoute.PlaylistDetail -> {
+                    val back = playlistReturnRoute
+                    playlistReturnRoute = NavRoute.Main
+                    currentRoute = back
                 }
 
                 currentRoute != NavRoute.Main -> {
@@ -1783,8 +1836,147 @@ class MainActivity : ComponentActivity() {
             label = "bg_dim_alpha"
         )
 
-        Box(Modifier.fillMaxSize().background(VoidBlack)) {
-            // LAYER 1: Clean 200ms Crossfade on Sub-Routes + 300ms Fade on Tabs (Zero Jitter)
+        // Delay pausing Home's top aurora until the Full-Screen Player has fully covered the screen
+        var isFullPlayerSettled by remember { mutableStateOf(false) }
+        LaunchedEffect(playerTier) {
+            if (playerTier != PlayerTier.MINI) {
+                delay(360)
+                isFullPlayerSettled = true
+            } else {
+                isFullPlayerSettled = false
+            }
+        }
+
+        // Industrial-grade critically damped spring drawer animation (slightly brisker, silky, zero bounce)
+        val drawerProgressState = animateFloatAsState(
+            targetValue = if (showAccountDrawer) 1f else 0f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 360f,
+                visibilityThreshold = 0.0005f
+            ),
+            label = "account_drawer_progress"
+        )
+        LaunchedEffect(showAccountDrawer) {
+            if (!showAccountDrawer && showDrawerPrivacyView) {
+                delay(320)
+                showDrawerPrivacyView = false
+            }
+        }
+        // Silently reset drawer ONLY after an overlay route has fully covered the screen (prevents competing animations!)
+        LaunchedEffect(currentRoute) {
+            if (showAccountDrawer && (
+                    currentRoute == NavRoute.ProfilePortal ||
+                        currentRoute == NavRoute.AuthPortal ||
+                        currentRoute == NavRoute.SoftwareUpdate
+                    )
+            ) {
+                delay(420)
+                showAccountDrawer = false
+                showDrawerPrivacyView = false
+            }
+        }
+        val drawerWidth = 268.dp
+        val drawerWidthPx = with(LocalDensity.current) { drawerWidth.toPx() }
+        val drawerCardShape = remember { RoundedCornerShape(26.dp) }
+        val drawerCurrentQuality = remember(showAudioQualityPopup) {
+            prefs.getString("pref_streaming_quality", "Data Saver") ?: "Data Saver"
+        }
+        val isUserSignedIn = supabaseSync.isLoggedIn || userProfileName != null
+
+        Box(Modifier.fillMaxSize().background(Color(0xFF0A0A11))) {
+            // Drawer stays mounted behind opaque main screen — pure translationX, zero offscreen alpha blend buffer!
+            AccountPushOverDrawer(
+                isOpen = showAccountDrawer,
+                isSignedIn = isUserSignedIn,
+                userName = userProfileName.orEmpty(),
+                userEmail = supabaseSync.currentUserEmail.orEmpty(),
+                currentQuality = drawerCurrentQuality,
+                showPrivacyView = showDrawerPrivacyView,
+                onShowPrivacyViewChange = { if (showAccountDrawer) showDrawerPrivacyView = it },
+                onOpenProfile = {
+                    if (showAccountDrawer) {
+                        currentRoute = if (isUserSignedIn) NavRoute.ProfilePortal else NavRoute.AuthPortal
+                    }
+                },
+                onImportPlaylist = {
+                    if (showAccountDrawer) {
+                        showAccountDrawer = false
+                        showImportSheet = true
+                    }
+                },
+                onOpenAudioQuality = {
+                    if (showAccountDrawer) {
+                        showAccountDrawer = false
+                        showAudioQualityPopup = true
+                    }
+                },
+                onCheckUpdates = {
+                    if (showAccountDrawer) {
+                        updateReturnRoute = NavRoute.Main
+                        currentRoute = NavRoute.SoftwareUpdate
+                        checkGithubForUpdates(silentBackgroundCheck = false)
+                    }
+                },
+                onExportData = {
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        val exportMap = mapOf(
+                            "exported_at" to System.currentTimeMillis(),
+                            "terms_acceptance" to LegalCompliancePrefs.getAcceptanceSummary(context),
+                            "liked_songs" to likedSongsList.toList(),
+                            "recently_played" to recentlyPlayedList.toList(),
+                            "user_playlists" to userPlaylists.toList()
+                        )
+                        val outDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                        val outFile = java.io.File(outDir, "melomusic_data_export.json")
+                        outFile.writeText(gson.toJson(exportMap))
+                    }
+                },
+                onDeleteAllData = {
+                    likedSongsList.clear()
+                    recentlyPlayedList.clear()
+                    userPlaylists.clear()
+                    prefs.edit().clear().apply()
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        vaultDb.clearAllTables()
+                    }
+                    showDrawerPrivacyView = false
+                    showAccountDrawer = false
+                    Toast.makeText(context, "All local data deleted", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(drawerWidth)
+                    .graphicsLayer {
+                        val p = drawerProgressState.value
+                        translationX = drawerWidthPx * 0.14f * (1f - p)
+                    }
+            )
+
+            // Main Content Wrapper: right-edge TransformOrigin keeps ZERO dead gap while pushing left smoothly
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = drawerProgressState.value
+                        val pushScale = 1f - (0.06f * p)
+                        transformOrigin = TransformOrigin(1f, 0.5f)
+                        translationX = -drawerWidthPx * p
+                        scaleX = pushScale
+                        scaleY = pushScale
+                        shape = drawerCardShape
+                        clip = p > 0.0005f
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val p = drawerProgressState.value
+                        if (p > 0.001f) {
+                            drawRect(Color.Black.copy(alpha = 0.24f * p))
+                        }
+                    }
+                    .background(VoidBlack)
+            ) {
+            // LAYER 1: Smooth sub-route transitions (Account/Auth/Update live cleanly on a top-level layer!)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1794,10 +1986,27 @@ class MainActivity : ComponentActivity() {
                     }
                     .clip(RoundedCornerShape(backgroundRecedeCorner.coerceAtLeast(0.dp)))
             ) {
-                Crossfade(
-                    targetState = currentRoute,
-                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                    label = "subroute_crossfade"
+                AnimatedContent(
+                    targetState = if (
+                        currentRoute == NavRoute.ProfilePortal ||
+                        currentRoute == NavRoute.AuthPortal ||
+                        currentRoute == NavRoute.SoftwareUpdate
+                    ) NavRoute.Main else currentRoute,
+                    transitionSpec = {
+                        val slideEase = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+                        val returningHome = targetState == NavRoute.Main && initialState != NavRoute.Main
+                        val returningToArtist = targetState is NavRoute.ArtistDetail && initialState is NavRoute.PlaylistDetail
+                        val isPop = returningHome || returningToArtist
+
+                        if (isPop) {
+                            (slideInHorizontally(tween(340, easing = slideEase)) { -it / 5 } + fadeIn(tween(240))) togetherWith
+                                (slideOutHorizontally(tween(340, easing = slideEase)) { it } + fadeOut(tween(220)))
+                        } else {
+                            (slideInHorizontally(tween(360, easing = slideEase)) { it } + fadeIn(tween(260))) togetherWith
+                                (slideOutHorizontally(tween(340, easing = slideEase)) { -it / 5 } + fadeOut(tween(220)))
+                        }
+                    },
+                    label = "subroute_push_pop"
                 ) { route ->
                     if (route == NavRoute.Main) {
                         Box(Modifier.fillMaxSize()) {
@@ -1817,8 +2026,12 @@ class MainActivity : ComponentActivity() {
                                         becauseList = becauseRecommendations,
                                         isLoggedIn = userProfileName != null,
                                         userName = userProfileName.orEmpty(),
-                                        isAuroraActive = isAppInForeground && playerTier == PlayerTier.MINI,
-                                        onAccountClick = { showAccountSheet = true }
+                                        isAuroraActive = isAppInForeground && !isFullPlayerSettled,
+                                        isAuroraPaused = showAccountDrawer,
+                                        onAccountClick = {
+                                            showDrawerPrivacyView = false
+                                            showAccountDrawer = true
+                                        }
                                     )
 
                                     MeloTab.EXPLORE -> ExploreScene(
@@ -1892,6 +2105,7 @@ class MainActivity : ComponentActivity() {
                                         onDelete = {
                                             userPlaylists.removeAll { it.name == targetPlaylist.name }
                                             persistUserPlaylists()
+                                            playlistReturnRoute = NavRoute.Main
                                             currentRoute = NavRoute.Main
                                         },
                                         onUpdatePlaylist = { newName, newCover, newSongs ->
@@ -1905,7 +2119,11 @@ class MainActivity : ComponentActivity() {
                                             currentRoute =
                                                 NavRoute.PlaylistDetail(newName, newCover, newSongs)
                                         },
-                                        onBack = { currentRoute = NavRoute.Main },
+                                        onBack = {
+                                            val back = playlistReturnRoute
+                                            playlistReturnRoute = NavRoute.Main
+                                            currentRoute = back
+                                        },
                                         repo = saavnRepository
                                     )
                                 }
@@ -1935,51 +2153,22 @@ class MainActivity : ComponentActivity() {
                                     onBack = { currentRoute = NavRoute.Main }
                                 )
 
-                                is NavRoute.AuthPortal -> MeloAuthMasterpieceScene(
+                                is NavRoute.ArtistDetail -> ArtistDetailScene(
+                                    artistName = route.artistName,
+                                    repo = saavnRepository,
                                     onBack = { currentRoute = NavRoute.Main },
-                                    onAuthSuccess = { snapshot ->
-                                        applyCloudVaultToLocal(snapshot)
-                                        currentRoute = NavRoute.Main
+                                    onPlay = { s, q -> startSongPlayback(s, q) },
+                                    onSongOptions = { selectedSongForOptions = it },
+                                    onOpenArtist = { openArtistPage(it) },
+                                    onOpenAlbum = { title, cover, albumSongs ->
+                                        playlistReturnRoute = NavRoute.ArtistDetail(route.artistName)
+                                        currentRoute = NavRoute.PlaylistDetail(title, cover, albumSongs)
                                     }
                                 )
 
-                                is NavRoute.ProfilePortal -> MeloProfileMasterpieceScene(
-                                    onBack = { currentRoute = NavRoute.Main },
-                                    onSignInRequest = { currentRoute = NavRoute.AuthPortal },
-                                    onCheckUpdates = {
-                                        updateReturnRoute = NavRoute.ProfilePortal
-                                        currentRoute = NavRoute.SoftwareUpdate
-                                        checkGithubForUpdates(silentBackgroundCheck = false)
-                                    }
-                                )
-
-                                is NavRoute.SoftwareUpdate -> SoftwareUpdateScene(
-                                    currentVersion = currentAppVersionName,
-                                    currentVersionCode = BuildConfig.VERSION_CODE,
-                                    updateVersion = updateVersion,
-                                    updateNotes = updateNotes,
-                                    updateSizeBytes = updateSizeBytes,
-                                    updatePublishedAt = updatePublishedDate,
-                                    isCheckingUpdate = isCheckingUpdate,
-                                    updateCheckError = updateCheckError,
-                                    lastCheckedAtMs = lastUpdateCheckTimeMs,
-                                    isDownloading = isDownloadingUpdate,
-                                    downloadProgress = updateDownloadProgress,
-                                    downloadedBytes = updateDownloadedBytes,
-                                    totalBytes = updateTotalBytes,
-                                    isReadyToInstall = isUpdateReadyToInstall,
-                                    downloadError = updateDownloadError,
-                                    onBack = { currentRoute = updateReturnRoute },
-                                    onCheckForUpdate = {
-                                        checkGithubForUpdates(silentBackgroundCheck = false)
-                                    },
-                                    onDownloadAndInstall = {
-                                        downloadAndInstallUpdate()
-                                    },
-                                    onInstallReadyApk = {
-                                        installApk(this@MainActivity)
-                                    }
-                                )
+                                is NavRoute.AuthPortal,
+                                is NavRoute.ProfilePortal,
+                                is NavRoute.SoftwareUpdate -> {}
                             }
                         }
                     }
@@ -2042,7 +2231,10 @@ class MainActivity : ComponentActivity() {
                                 )
                             (currentPlaybackPositionMs / total).coerceIn(0f, 1f)
                         },
-                        onExpand = { playerTier = PlayerTier.EXPANDED },
+                        onExpand = {
+                            dismissKeyboard()
+                            playerTier = PlayerTier.EXPANDED
+                        },
                         onTogglePlay = {
                             userPausedManually = playerState.isPlaying
                             player.togglePlayPause(
@@ -2060,6 +2252,121 @@ class MainActivity : ComponentActivity() {
                         onPrev = { playPrev() }
                     )
                 }
+            }
+
+            // Touch-only dismiss layer (visual dim is drawn directly via drawWithContent above for 0-pop fade!)
+            if (showAccountDrawer) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures { _, dragAmount ->
+                                if (dragAmount > 18f) {
+                                    showAccountDrawer = false
+                                }
+                            }
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            showAccountDrawer = false
+                        }
+                )
+            }
+            } // End Main Content Wrapper
+
+            // TOP-LEVEL FLUID OVERLAYS: Profile / Auth / Software Update (zero competing drawer scale/clip!)
+            val overlayEase = remember { CubicBezierEasing(0.16f, 1f, 0.3f, 1f) }
+            AnimatedVisibility(
+                visible = currentRoute == NavRoute.ProfilePortal,
+                enter = scaleIn(
+                    animationSpec = tween(400, easing = overlayEase),
+                    initialScale = 0.92f,
+                    transformOrigin = TransformOrigin(0.84f, 0.14f)
+                ) + fadeIn(tween(260, easing = overlayEase)),
+                exit = scaleOut(
+                    animationSpec = tween(320, easing = overlayEase),
+                    targetScale = 0.92f,
+                    transformOrigin = TransformOrigin(0.84f, 0.14f)
+                ) + fadeOut(tween(240, easing = overlayEase))
+            ) {
+                MeloProfileMasterpieceScene(
+                    onBack = { currentRoute = NavRoute.Main },
+                    onSignInRequest = { currentRoute = NavRoute.AuthPortal },
+                    onCheckUpdates = {
+                        updateReturnRoute = NavRoute.ProfilePortal
+                        currentRoute = NavRoute.SoftwareUpdate
+                        checkGithubForUpdates(silentBackgroundCheck = false)
+                    }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = currentRoute == NavRoute.AuthPortal,
+                enter = scaleIn(
+                    animationSpec = tween(400, easing = overlayEase),
+                    initialScale = 0.92f,
+                    transformOrigin = TransformOrigin(0.84f, 0.14f)
+                ) + fadeIn(tween(260, easing = overlayEase)),
+                exit = scaleOut(
+                    animationSpec = tween(320, easing = overlayEase),
+                    targetScale = 0.92f,
+                    transformOrigin = TransformOrigin(0.84f, 0.14f)
+                ) + fadeOut(tween(240, easing = overlayEase))
+            ) {
+                LaunchedEffect(supabaseSync.isLoggedIn) {
+                    if (supabaseSync.isLoggedIn && currentRoute == NavRoute.AuthPortal) {
+                        currentRoute = NavRoute.Main
+                    }
+                }
+                MeloAuthMasterpieceScene(
+                    onBack = { currentRoute = NavRoute.Main },
+                    onAuthSuccess = { snapshot ->
+                        applyCloudVaultToLocal(snapshot)
+                        currentRoute = NavRoute.Main
+                    }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = currentRoute == NavRoute.SoftwareUpdate,
+                enter = slideInHorizontally(
+                    animationSpec = tween(380, easing = overlayEase),
+                    initialOffsetX = { it / 3 }
+                ) + fadeIn(tween(240, easing = overlayEase)),
+                exit = slideOutHorizontally(
+                    animationSpec = tween(320, easing = overlayEase),
+                    targetOffsetX = { it / 3 }
+                ) + fadeOut(tween(220, easing = overlayEase))
+            ) {
+                SoftwareUpdateScene(
+                    currentVersion = currentAppVersionName,
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    updateVersion = updateVersion,
+                    updateNotes = updateNotes,
+                    updateSizeBytes = updateSizeBytes,
+                    updatePublishedAt = updatePublishedDate,
+                    isCheckingUpdate = isCheckingUpdate,
+                    updateCheckError = updateCheckError,
+                    lastCheckedAtMs = lastUpdateCheckTimeMs,
+                    isDownloading = isDownloadingUpdate,
+                    downloadProgress = updateDownloadProgress,
+                    downloadedBytes = updateDownloadedBytes,
+                    totalBytes = updateTotalBytes,
+                    isReadyToInstall = isUpdateReadyToInstall,
+                    downloadError = updateDownloadError,
+                    onBack = { currentRoute = updateReturnRoute },
+                    onCheckForUpdate = {
+                        checkGithubForUpdates(silentBackgroundCheck = false)
+                    },
+                    onDownloadAndInstall = {
+                        downloadAndInstallUpdate()
+                    },
+                    onInstallReadyApk = {
+                        installApk(this@MainActivity)
+                    }
+                )
             }
 
             // LAYER 3: Full-Screen Player
@@ -2144,6 +2451,7 @@ class MainActivity : ComponentActivity() {
                             playerTier = PlayerTier.CINEMATIC
                             context.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                         },
+                        onOpenArtist = { openArtistPage(it) },
                         repository = saavnRepository
                     )
                 }
@@ -2307,6 +2615,28 @@ class MainActivity : ComponentActivity() {
                         ListItem(
                             headlineContent = {
                                 Text(
+                                    "View ${
+                                        targetSong.artist.split(",").first().trim()
+                                    }", color = TextPure, fontWeight = FontWeight.Medium
+                                )
+                            },
+                            leadingContent = {
+                                Icon(
+                                    Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFFCD01)
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable {
+                                val name = targetSong.artist
+                                selectedSongForOptions = null
+                                openArtistPage(name)
+                            }
+                        )
+                        ListItem(
+                            headlineContent = {
+                                Text(
                                     "Start ${
                                         targetSong.artist.split(",").first()
                                     } Radio", color = TextPure, fontWeight = FontWeight.Medium
@@ -2464,7 +2794,7 @@ class MainActivity : ComponentActivity() {
                             leadingContent = {
                                 Icon(
                                     Icons.Rounded.CloudDownload,
-                                    tint = Color(0xFFFFD54F),
+                                    tint = Color(0xFFBA68C8),
                                     contentDescription = null
                                 )
                             },
@@ -2474,78 +2804,38 @@ class MainActivity : ComponentActivity() {
                                 showImportSheet = true
                             }
                         )
-                        var selectedQuality by remember {
-                            mutableStateOf(
-                                prefs.getString("pref_streaming_quality", "Data Saver")
-                                    ?: "Data Saver"
-                            )
+                        val currentStreamQuality = remember(showAccountSheet, showAudioQualityPopup) {
+                            prefs.getString("pref_streaming_quality", "Data Saver") ?: "Data Saver"
                         }
-                        val isHighQuality = selectedQuality.contains("High", ignoreCase = true) ||
-                                selectedQuality.contains("320")
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    "Audio Quality",
+                                    color = TextPure,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            trailingContent = {
+                                Text(
+                                    text = currentStreamQuality,
+                                    color = Color(0xFFFFCD01),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            leadingContent = {
                                 Icon(
                                     Icons.Rounded.GraphicEq,
-                                    tint = Color(0xFFFFCD01),
+                                    tint = Color(0xFFFF7043),
                                     contentDescription = null
                                 )
-                                Spacer(Modifier.width(16.dp))
-                                Column {
-                                    Text(
-                                        "Audio Quality",
-                                        color = TextPure,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 15.sp
-                                    )
-                                    Text(
-                                        if (isHighQuality) "Highest quality" else "128 kbps",
-                                        color = TextMuted,
-                                        fontSize = 11.5.sp
-                                    )
-                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable {
+                                showAccountSheet = false
+                                showAudioQualityPopup = true
                             }
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color.White.copy(alpha = 0.06f))
-                                    .padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                listOf("Data Saver", "High").forEach { option ->
-                                    val chosen = (option == "High" && isHighQuality) ||
-                                            (option == "Data Saver" && !isHighQuality)
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(
-                                                if (chosen) Color(0xFFFFCD01)
-                                                else Color.Transparent
-                                            )
-                                            .clickable {
-                                                selectedQuality = option
-                                                prefs.edit().putString("pref_streaming_quality", option).apply()
-                                                preResolvedStreamUrls.clear()
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = option,
-                                            color = if (chosen) VoidBlack else TextMuted,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        )
                         ListItem(
                             headlineContent = {
                                 Text(
@@ -2580,7 +2870,7 @@ class MainActivity : ComponentActivity() {
                             leadingContent = {
                                 Icon(
                                     Icons.Rounded.VerifiedUser,
-                                    tint = Color(0xFFFFCD01),
+                                    tint = Color(0xFF66E3A4),
                                     contentDescription = null
                                 )
                             },
@@ -2613,6 +2903,100 @@ class MainActivity : ComponentActivity() {
                 LegalConsentDialog(
                     onAccepted = { showLegalConsentDialog = false }
                 )
+            }
+
+            if (showAudioQualityPopup) {
+                var selectedQuality by remember {
+                    mutableStateOf(
+                        prefs.getString("pref_streaming_quality", "Data Saver") ?: "Data Saver"
+                    )
+                }
+                val qualityOptions = listOf("Data Saver", "Normal", "High")
+                Dialog(onDismissRequest = { showAudioQualityPopup = false }) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xFF14141C),
+                        tonalElevation = 8.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp)
+                        ) {
+                            Text(
+                                text = "Audio Quality",
+                                color = TextPure,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            qualityOptions.forEachIndexed { idx, option ->
+                                val isSelected = selectedQuality.equals(option, ignoreCase = true) ||
+                                    (option == "High" && selectedQuality.contains("320")) ||
+                                    (option == "Normal" && selectedQuality.contains("160"))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (isSelected) Color(0xFFFFCD01).copy(alpha = 0.14f)
+                                            else Color(0xFF1C1C26)
+                                        )
+                                        .clickable {
+                                            selectedQuality = option
+                                            prefs.edit().putString("pref_streaming_quality", option).apply()
+                                            preResolvedStreamUrls.clear()
+                                            saavnRepository.clearStreamCache()
+                                            showAudioQualityPopup = false
+                                            Toast.makeText(
+                                                context,
+                                                "Audio quality set to $option",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            val activeSong = playerState.song
+                                            val resumePosMs = currentPlaybackPositionMs.toLong()
+                                            val wasPlaying = playerState.isPlaying
+                                            if (activeSong != null && activeSong.localPath.isNullOrBlank() && wasPlaying) {
+                                                player.play(activeSong) { target ->
+                                                    saavnRepository.getStreamUrl(target)?.also {
+                                                        preResolvedStreamUrls[target.id] = it
+                                                    }
+                                                }
+                                                if (resumePosMs > 2000L) {
+                                                    lifecycleScope.launch {
+                                                        delay(900)
+                                                        player.seekTo(resumePosMs)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = option,
+                                        color = if (isSelected) Color(0xFFFFCD01) else TextPure,
+                                        fontSize = 15.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Selected",
+                                            tint = Color(0xFFFFCD01),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                if (idx < qualityOptions.lastIndex) {
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (showPrivacyAndDataSheet) {
@@ -2960,7 +3344,7 @@ class MainActivity : ComponentActivity() {
                                     val batchMatches = coroutineScope {
                                         batch.map { (trackTitle, trackArtist) ->
                                             async(Dispatchers.IO) {
-                                                saavnRepository.searchSongs("$trackTitle $trackArtist")
+                                                saavnRepository.searchSongsUnified("$trackTitle $trackArtist")
                                                     .firstOrNull()
                                             }
                                         }.awaitAll().filterNotNull()
@@ -3303,15 +3687,15 @@ class MainActivity : ComponentActivity() {
             initialValue = -350f,
             targetValue = 1350f,
             animationSpec = infiniteRepeatable(
-                animation = tween(1200, easing = LinearEasing),
+                animation = tween(1450, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "shimmer_offset"
         )
         return Brush.linearGradient(
-            colors = listOf(Color(0xFF14141E), Color(0xFF262638), Color(0xFF14141E)),
+            colors = listOf(Color(0xFF12121B), Color(0xFF232333), Color(0xFF12121B)),
             start = Offset(translateAnim, 0f),
-            end = Offset(translateAnim + 350f, 250f)
+            end = Offset(translateAnim + 380f, 220f)
         )
     }
 
@@ -3329,6 +3713,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun GeminiAuroraHeader(
         isActive: Boolean = true,
+        isPaused: Boolean = false,
         modifier: Modifier = Modifier
     ) {
         if (!isActive) {
@@ -3347,46 +3732,28 @@ class MainActivity : ComponentActivity() {
             )
             return
         }
-        val infinite = rememberInfiniteTransition(label = "living_gemini_aurora")
 
-        val colorCycle by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 15000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "colorCycle"
-        )
+        // Continuous pause/resume phase clock: freezes in-place & resumes from exact frame (zero jump, zero teardown stutter)
+        val auroraElapsedMs = remember { mutableStateOf(0f) }
+        LaunchedEffect(isPaused) {
+            if (isPaused) return@LaunchedEffect
+            var lastNanos = 0L
+            while (true) {
+                androidx.compose.runtime.withFrameNanos { nowNanos ->
+                    if (lastNanos != 0L) {
+                        val deltaMs = ((nowNanos - lastNanos) / 1_000_000f).coerceIn(0f, 50f)
+                        auroraElapsedMs.value += deltaMs
+                    }
+                    lastNanos = nowNanos
+                }
+            }
+        }
 
-        val breathPrimary by infinite.animateFloat(
-            initialValue = 0.84f,
-            targetValue = 1.30f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "breathPrimary"
-        )
-        val breathSecondary by infinite.animateFloat(
-            initialValue = 1.26f,
-            targetValue = 0.82f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 4600, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "breathSecondary"
-        )
-
-        val orbitPhase by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = (2f * Math.PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 10000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "orbitPhase"
-        )
+        val t = auroraElapsedMs.value
+        val colorCycle = (t / 15000f) % 1f
+        val breathPrimary = 1.07f - 0.23f * kotlin.math.cos((t / 3600f) * Math.PI).toFloat()
+        val breathSecondary = 1.04f + 0.22f * kotlin.math.cos((t / 4600f) * Math.PI).toFloat()
+        val orbitPhase = ((t / 10000f) * 2.0 * Math.PI).toFloat()
 
         // HSV-locked interpolation so colors NEVER lose saturation during transitions
         fun sampleVividSpectrum(palette: List<Color>, phase: Float): Color {
@@ -3538,6 +3905,7 @@ class MainActivity : ComponentActivity() {
         isLoggedIn: Boolean,
         userName: String,
         isAuroraActive: Boolean = true,
+        isAuroraPaused: Boolean = false,
         onAccountClick: () -> Unit
     ) {
         var isLoading by remember { mutableStateOf(!isHomeFeedLoaded) }
@@ -3598,73 +3966,50 @@ class MainActivity : ComponentActivity() {
                 isLoading = true
             }
             kotlinx.coroutines.supervisorScope {
-                val topDeferred = async {
-                    runCatching { repo.searchSongs(activeQuery) }.getOrDefault(emptyList())
-                }
-                val dhhDeferred = async {
-                    if (cachedDhhHits.isEmpty()) runCatching { repo.searchSongs("Seedhe Maut Divine KRSNA Hits") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-                val punjabiDeferred = async {
-                    if (cachedPunjabiWave.isEmpty()) runCatching { repo.searchSongs("Karan Aujla Diljit Dosanjh Shubh") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-                val jumpDeferred = async {
-                    if (cachedJumpBackIn.isEmpty()) runCatching { repo.searchSongs("Arijit Singh Atif Aslam KK") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-                val lofiDeferred = async {
-                    if (cachedLofiSanctuary.isEmpty()) runCatching { repo.searchSongs("Bollywood Lofi Chill Beats") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-                val indieDeferred = async {
-                    if (cachedIndieAcoustic.isEmpty()) runCatching { repo.searchSongs("Anuv Jain Prateek Kuhad Indie") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-                val globalDeferred = async {
-                    if (cachedGlobalCharts.isEmpty()) runCatching { repo.searchSongs("The Weeknd Post Malone Popular") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-                val retroDeferred = async {
-                    if (cachedRetroClassics.isEmpty()) runCatching { repo.searchSongs("Kishore Kumar 90s Bollywood Classics") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-                val driveDeferred = async {
-                    if (cachedPhonkDrive.isEmpty()) runCatching { repo.searchSongs("Nightcall Kavinsky Synthwave Phonk") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-                val workoutDeferred = async {
-                    if (cachedWorkoutPump.isEmpty()) runCatching { repo.searchSongs("Eminem David Guetta Gym Workout Hits") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-                val sufiDeferred = async {
-                    if (cachedSufiSoul.isEmpty()) runCatching { repo.searchSongs("A R Rahman Coke Studio Sufi Hits") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-                val focusDeferred = async {
-                    if (cachedInstrumentalFocus.isEmpty()) runCatching { repo.searchSongs("Ludovico Einaudi Hans Zimmer Instrumental") }.getOrDefault(emptyList())
-                    else emptyList()
-                }
-
-                val fetchedTop = topDeferred.await()
+                // Phase 1: Load only visible top shelf first so skeleton never stalls or fights 24 HTTP calls
+                val fetchedTop = runCatching { repo.searchSongsUnified(activeQuery) }.getOrDefault(emptyList())
                 if (fetchedTop.isNotEmpty()) cachedTopPicks = fetchedTop
-                dhhDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedDhhHits = it }
-                punjabiDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedPunjabiWave = it }
-                jumpDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedJumpBackIn = it }
-                lofiDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedLofiSanctuary = it }
-                indieDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedIndieAcoustic = it }
-                globalDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedGlobalCharts = it }
-                retroDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedRetroClassics = it }
-                driveDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedPhonkDrive = it }
-                workoutDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedWorkoutPump = it }
-                sufiDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedSufiSoul = it }
-                focusDeferred.await().takeIf { it.isNotEmpty() }?.let { cachedInstrumentalFocus = it }
+                isHomeFeedLoaded = true
+                isLoading = false
+
+                // Phase 2: Load remaining shelves in calm small batches to keep UI silky at 60/120fps
+                val batch1 = listOf(
+                    async { if (cachedDhhHits.isEmpty()) runCatching { repo.searchSongsUnified("Seedhe Maut Divine KRSNA Hits") }.getOrDefault(emptyList()) else emptyList() },
+                    async { if (cachedPunjabiWave.isEmpty()) runCatching { repo.searchSongsUnified("Karan Aujla Diljit Dosanjh Shubh") }.getOrDefault(emptyList()) else emptyList() },
+                    async { if (cachedJumpBackIn.isEmpty()) runCatching { repo.searchSongsUnified("Arijit Singh Atif Aslam KK") }.getOrDefault(emptyList()) else emptyList() }
+                )
+                batch1[0].await().takeIf { it.isNotEmpty() }?.let { cachedDhhHits = it }
+                batch1[1].await().takeIf { it.isNotEmpty() }?.let { cachedPunjabiWave = it }
+                batch1[2].await().takeIf { it.isNotEmpty() }?.let { cachedJumpBackIn = it }
+
+                val batch2 = listOf(
+                    async { if (cachedLofiSanctuary.isEmpty()) runCatching { repo.searchSongsUnified("Bollywood Lofi Chill Beats") }.getOrDefault(emptyList()) else emptyList() },
+                    async { if (cachedIndieAcoustic.isEmpty()) runCatching { repo.searchSongsUnified("Anuv Jain Prateek Kuhad Indie") }.getOrDefault(emptyList()) else emptyList() },
+                    async { if (cachedGlobalCharts.isEmpty()) runCatching { repo.searchSongsUnified("The Weeknd Post Malone Popular") }.getOrDefault(emptyList()) else emptyList() }
+                )
+                batch2[0].await().takeIf { it.isNotEmpty() }?.let { cachedLofiSanctuary = it }
+                batch2[1].await().takeIf { it.isNotEmpty() }?.let { cachedIndieAcoustic = it }
+                batch2[2].await().takeIf { it.isNotEmpty() }?.let { cachedGlobalCharts = it }
+
+                val batch3 = listOf(
+                    async { if (cachedRetroClassics.isEmpty()) runCatching { repo.searchSongsUnified("Kishore Kumar 90s Bollywood Classics") }.getOrDefault(emptyList()) else emptyList() },
+                    async { if (cachedPhonkDrive.isEmpty()) runCatching { repo.searchSongsUnified("Nightcall Kavinsky Synthwave Phonk") }.getOrDefault(emptyList()) else emptyList() },
+                    async { if (cachedWorkoutPump.isEmpty()) runCatching { repo.searchSongsUnified("Eminem David Guetta Gym Workout Hits") }.getOrDefault(emptyList()) else emptyList() }
+                )
+                batch3[0].await().takeIf { it.isNotEmpty() }?.let { cachedRetroClassics = it }
+                batch3[1].await().takeIf { it.isNotEmpty() }?.let { cachedPhonkDrive = it }
+                batch3[2].await().takeIf { it.isNotEmpty() }?.let { cachedWorkoutPump = it }
+
+                val batch4 = listOf(
+                    async { if (cachedSufiSoul.isEmpty()) runCatching { repo.searchSongsUnified("A R Rahman Coke Studio Sufi Hits") }.getOrDefault(emptyList()) else emptyList() },
+                    async { if (cachedInstrumentalFocus.isEmpty()) runCatching { repo.searchSongsUnified("Ludovico Einaudi Hans Zimmer Instrumental") }.getOrDefault(emptyList()) else emptyList() }
+                )
+                batch4[0].await().takeIf { it.isNotEmpty() }?.let { cachedSufiSoul = it }
+                batch4[1].await().takeIf { it.isNotEmpty() }?.let { cachedInstrumentalFocus = it }
             }
-            isHomeFeedLoaded = true
-            isLoading = false
         }
         Box(Modifier.fillMaxSize()) {
-            GeminiAuroraHeader(isActive = isAuroraActive)
+            GeminiAuroraHeader(isActive = isAuroraActive, isPaused = isAuroraPaused)
 
             LazyColumn(
                 state = scrollState,
@@ -4552,23 +4897,31 @@ class MainActivity : ComponentActivity() {
         }
 
         var realmRefreshNonce by remember { mutableIntStateOf(0) }
+        var currentSearchPage by remember { mutableIntStateOf(1) }
+        var isLoadingMore by remember { mutableStateOf(false) }
+        var canLoadMore by remember { mutableStateOf(true) }
+        val exploreScope = rememberCoroutineScope()
 
         LaunchedEffect(query, realmRefreshNonce) {
             val trimmed = query.trim()
             if (trimmed.length < 2) {
                 results = emptyList()
                 isSearching = false
+                currentSearchPage = 1
+                canLoadMore = false
                 return@LaunchedEffect
             }
             isSearching = true
-            delay(280)
+            currentSearchPage = 1
+            delay(160)
             val matchedRealm = categories.firstOrNull { it.title.equals(trimmed, ignoreCase = true) }
             val fetched = if (matchedRealm != null) {
                 repo.searchRealmSongs(matchedRealm.queries, matchedRealm.excludeDevotional)
             } else {
-                repo.searchSongs(trimmed)
+                repo.searchSongsUnified(trimmed, page = 1)
             }
             results = fetched
+            canLoadMore = matchedRealm == null && fetched.size >= 15
             isSearching = false
         }
 
@@ -4576,38 +4929,53 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(Unit) {
             isTrendingLoading = true
-            trendingSongs = repo.searchSongs("Top Global & Hindi Hits")
+            trendingSongs = repo.searchSongsUnified("Top Global & Hindi Hits")
             isTrendingLoading = false
         }
 
         Box(Modifier.fillMaxSize().background(VoidBlack)) {
-            // Subtle, luminous ambient top glow
+            // Smooth ambient top glow that blends seamlessly into pure black
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(340.dp)
+                    .height(460.dp)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xFF261F3D),
-                                Color(0xFF12121D),
-                                VoidBlack
-                            )
+                            0.0f to Color(0xFF282042),
+                            0.28f to Color(0xFF1A162D),
+                            0.58f to Color(0xFF0E0C18),
+                            0.84f to Color(0xFF050508),
+                            1.0f to VoidBlack
                         )
                     )
             )
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(260.dp)
+                    .height(460.dp)
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
-                                Color(0x337B5CFF),
-                                Color(0x1E4FC3F7),
+                                Color(0x2F7B5CFF),
+                                Color(0x164FC3F7),
                                 Color.Transparent
                             ),
-                            radius = 650f
+                            center = Offset(500f, 0f),
+                            radius = 580f
+                        )
+                    )
+            )
+            // Final black veil guarantees zero hard edge at any screen size or DPI
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(460.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.55f to Color.Transparent,
+                            0.82f to VoidBlack.copy(alpha = 0.72f),
+                            1.0f to VoidBlack
                         )
                     )
             )
@@ -5122,7 +5490,7 @@ class MainActivity : ComponentActivity() {
                                             .combinedClickable(
                                                 onClick = {
                                                     saveSearchQuery(query)
-                                                    focusManager.clearFocus()
+                                                    focusManager.clearFocus(force = true)
                                                     onPlaySongTap(song)
                                                 },
                                                 onLongClick = { onSongOptions(song) }
@@ -5168,7 +5536,7 @@ class MainActivity : ComponentActivity() {
                                                 modifier = Modifier.combinedClickable(
                                                     onClick = {
                                                         saveSearchQuery(query)
-                                                        focusManager.clearFocus()
+                                                        focusManager.clearFocus(force = true)
                                                         onPlaySongTap(song)
                                                     },
                                                     onLongClick = { startArtistRadio(song.artist) }
@@ -5189,6 +5557,43 @@ class MainActivity : ComponentActivity() {
                                                 contentDescription = "Queue Options",
                                                 tint = if (isBestMatch) Color(0xFFFFCD01) else TextMuted,
                                                 modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (canLoadMore) {
+                                    item {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 6.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(Color(0xFF171720))
+                                                .clickable(enabled = !isLoadingMore) {
+                                                    isLoadingMore = true
+                                                    val nextPage = currentSearchPage + 1
+                                                    val q = query.trim()
+                                                    exploreScope.launch {
+                                                        val more = repo.searchSongsUnified(q, page = nextPage)
+                                                        val existingIds = results.mapTo(mutableSetOf()) { it.id }
+                                                        val fresh = more.filter { it.id !in existingIds }
+                                                        if (fresh.isNotEmpty()) {
+                                                            results = results + fresh
+                                                            currentSearchPage = nextPage
+                                                        } else {
+                                                            canLoadMore = false
+                                                        }
+                                                        isLoadingMore = false
+                                                    }
+                                                }
+                                                .padding(vertical = 13.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (isLoadingMore) "Loading more songs…" else "Load more songs",
+                                                color = Color(0xFFFFCD01),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold
                                             )
                                         }
                                     }
@@ -6344,16 +6749,21 @@ class MainActivity : ComponentActivity() {
                             icon = Icons.Rounded.GraphicEq,
                             iconTint = meloGold,
                             title = "Audio Quality",
-                            subtitle = if (streamingQuality.contains("High", ignoreCase = true) || streamingQuality.contains("320")) "High (Max)" else "Data Saver (128 kbps)",
+                            subtitle = when {
+                                streamingQuality.contains("High", ignoreCase = true) || streamingQuality.contains("320") -> "High"
+                                streamingQuality.contains("Normal", ignoreCase = true) || streamingQuality.contains("160") -> "Normal"
+                                else -> "Data Saver"
+                            },
                             onClick = {
-                                val next = if (streamingQuality.contains("High", ignoreCase = true) || streamingQuality.contains("320")) {
-                                    "Data Saver"
-                                } else {
-                                    "High"
+                                val next = when {
+                                    streamingQuality.contains("Data Saver", ignoreCase = true) -> "Normal"
+                                    streamingQuality.contains("Normal", ignoreCase = true) || streamingQuality.contains("160") -> "High"
+                                    else -> "Data Saver"
                                 }
                                 streamingQuality = next
                                 prefs.edit().putString("pref_streaming_quality", next).apply()
                                 preResolvedStreamUrls.clear()
+                                saavnRepository.clearStreamCache()
                             }
                         )
                         HorizontalDivider(
@@ -6814,7 +7224,7 @@ class MainActivity : ComponentActivity() {
                 isSubmitting = false
                 when (result) {
                     is AuthResult.Success -> {
-                        result.vault?.let { onAuthSuccess(it) }
+                        onAuthSuccess(result.vault ?: currentLocalSnapshot)
                     }
 
                     is AuthResult.Error -> {
@@ -8033,7 +8443,7 @@ class MainActivity : ComponentActivity() {
                     val q = searchSongQuery.trim()
                     if (q.length > 2) {
                         delay(300)
-                        searchSongResults = repo.searchSongs(q)
+                        searchSongResults = repo.searchSongsUnified(q)
                     } else {
                         searchSongResults = emptyList()
                     }
@@ -8619,6 +9029,7 @@ class MainActivity : ComponentActivity() {
         onSeek: (Float) -> Unit,
         onUserSeekingChange: (Boolean) -> Unit,
         onEnterCinematic: () -> Unit,
+        onOpenArtist: (String) -> Unit = {},
         repository: JioSaavnRepository
     ) {
         var lyrics by remember { mutableStateOf<List<LyricLine>>(emptyList()) }
@@ -8629,6 +9040,7 @@ class MainActivity : ComponentActivity() {
         var showQueue by remember { mutableStateOf(false) }
         var showPlaylistPicker by remember { mutableStateOf(false) }
         var showDetailsDialog by remember { mutableStateOf(false) }
+        var showArtistsPopup by remember { mutableStateOf(false) }
         var showSleepTimer by remember { mutableStateOf(false) }
         val sleepState by sleepTimer.state.collectAsState()
 
@@ -8960,10 +9372,24 @@ class MainActivity : ComponentActivity() {
                                     fontSize = 15.sp,
                                     color = TextMuted,
                                     maxLines = 1,
-                                    modifier = Modifier.combinedClickable(
-                                        onClick = {},
-                                        onLongClick = { startArtistRadio(song.artist) }
-                                    )
+                                    modifier = Modifier
+                                        .basicMarquee()
+                                        .combinedClickable(
+                                            onClick = {
+                                                val parsedArtists = song.artist
+                                                    .replace(" - Topic", "")
+                                                    .split(",", "&", "/", "feat.", "ft.", ";")
+                                                    .map { it.trim() }
+                                                    .filter { it.isNotBlank() }
+                                                    .distinctBy { it.lowercase() }
+                                                if (parsedArtists.size <= 1) {
+                                                    onOpenArtist(parsedArtists.firstOrNull() ?: song.artist)
+                                                } else {
+                                                    showArtistsPopup = true
+                                                }
+                                            },
+                                            onLongClick = { startArtistRadio(song.artist) }
+                                        )
                                 )
                             }
                             MeloHeartBurstButton(
@@ -9356,6 +9782,103 @@ class MainActivity : ComponentActivity() {
                         player.pause()
                     }
                 )
+            }
+
+            if (showArtistsPopup) {
+                val artistsList = remember(song.artist) {
+                    song.artist
+                        .replace(" - Topic", "")
+                        .split(",", "&", "/", "feat.", "ft.", ";")
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinctBy { it.lowercase() }
+                }
+                val artistPhotos = remember(artistsList) { mutableStateMapOf<String, String>() }
+                LaunchedEffect(artistsList) {
+                    artistsList.forEach { artistName ->
+                        launch {
+                            val url = runCatching { repository.fetchArtistThumbnail(artistName) }.getOrDefault("")
+                            if (url.isNotBlank()) artistPhotos[artistName] = url
+                        }
+                    }
+                }
+                ModalBottomSheet(
+                    onDismissRequest = { showArtistsPopup = false },
+                    containerColor = Color(0xFF121218)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 22.dp)
+                            .padding(bottom = 36.dp)
+                    ) {
+                        Text(
+                            text = "Artists",
+                            color = TextPure,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        artistsList.forEach { name ->
+                            val photoUrl = artistPhotos[name].orEmpty()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showArtistsPopup = false
+                                        onOpenArtist(name)
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1E1E28)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (photoUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = photoUrl,
+                                                contentDescription = name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Person,
+                                                contentDescription = null,
+                                                tint = TextMuted,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(14.dp))
+                                    Text(
+                                        text = name,
+                                        color = TextPure,
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             if (showDetailsDialog) {
@@ -11099,32 +11622,60 @@ class MainActivity : ComponentActivity() {
             ) {
                 Canvas(Modifier.fillMaxSize()) {
                     val midY = size.height / 2f
-                    val activeX = size.width * progress
+                    val edgePad = 7.dp.toPx()
+                    val startX = edgePad
+                    val endX = (size.width - edgePad).coerceAtLeast(startX)
+                    val trackWidth = (endX - startX).coerceAtLeast(1f)
+                    val activeX = startX + trackWidth * progress
+                    val trackStrokePx = 3.6.dp.toPx()
+                    val activeStrokePx = 4.2.dp.toPx()
 
                     // Inactive track line
                     drawLine(
-                        color = Color.White.copy(alpha = 0.22f),
+                        color = Color.White.copy(alpha = 0.24f),
                         start = Offset(activeX, midY),
-                        end = Offset(size.width, midY),
-                        strokeWidth = 4f,
+                        end = Offset(endX, midY),
+                        strokeWidth = trackStrokePx,
                         cap = StrokeCap.Round
                     )
 
-                    // Active sinusoidal wave path (calms to a straight line when paused)
-                    val wavePath = Path()
-                    val step = 6f
-                    var x = 0f
-                    wavePath.moveTo(0f, midY)
-                    while (x <= activeX) {
-                        val y = midY + sin((x * 0.045f) + wavePhase) * waveAmplitude
-                        wavePath.lineTo(x, y)
-                        x += step
+                    // Active sinusoidal wave path with smooth tapered entry and thumb exit
+                    if (activeX > startX + 1f) {
+                        val wavePath = Path()
+                        val step = 3.dp.toPx()
+                        val startFadeLen = 28.dp.toPx()
+                        val endFadeLen = 18.dp.toPx()
+                        var x = startX
+                        wavePath.moveTo(startX, midY)
+                        while (x < activeX) {
+                            val distFromStart = x - startX
+                            val distFromEnd = activeX - x
+                            val startEnv = (distFromStart / startFadeLen).coerceIn(0f, 1f)
+                            val endEnv = (distFromEnd / endFadeLen).coerceIn(0f, 1f)
+                            val envelope = startEnv * endEnv
+                            val y = midY + sin((distFromStart * 0.045f) + wavePhase) * waveAmplitude * envelope
+                            wavePath.lineTo(x, y)
+                            x += step
+                        }
+                        wavePath.lineTo(activeX, midY)
+                        drawPath(
+                            path = wavePath,
+                            color = accentColor,
+                            style = Stroke(
+                                width = activeStrokePx,
+                                cap = StrokeCap.Round,
+                                join = androidx.compose.ui.graphics.StrokeJoin.Round
+                            )
+                        )
+                    } else {
+                        drawLine(
+                            color = accentColor,
+                            start = Offset(startX, midY),
+                            end = Offset(activeX, midY),
+                            strokeWidth = activeStrokePx,
+                            cap = StrokeCap.Round
+                        )
                     }
-                    drawPath(
-                        path = wavePath,
-                        color = accentColor,
-                        style = Stroke(width = 5f, cap = StrokeCap.Round)
-                    )
 
                     // Interactive Halo when user is scrubbing
                     if (thumbHaloAlpha > 0.01f) {
@@ -11138,7 +11689,7 @@ class MainActivity : ComponentActivity() {
                     // Scrubber thumb
                     drawCircle(
                         color = TextPure,
-                        radius = 7.5.dp.toPx() * thumbScale,
+                        radius = 7.dp.toPx() * thumbScale,
                         center = Offset(activeX, midY)
                     )
                 }
@@ -11192,7 +11743,7 @@ class MainActivity : ComponentActivity() {
                         )
                     )
                 )
-                .padding(horizontal = 8.dp, vertical = 7.dp),
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -11214,7 +11765,7 @@ class MainActivity : ComponentActivity() {
 
                 Row(
                     modifier = Modifier
-                        .height(40.dp)
+                        .height(44.dp)
                         .scale(pressScale)
                         .clip(RoundedCornerShape(22.dp))
                         .background(

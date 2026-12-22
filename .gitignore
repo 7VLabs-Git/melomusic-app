@@ -1,21 +1,51 @@
+# Build & IDE artifacts
 *.iml
-.gradle
-/local.properties
+.gradle/
+.kotlin/
+.vscode/
+.DS_Store
+Thumbs.db
+/build
+/captures
+.externalNativeBuild
+.cxx
+app/build/
+app/release/
+kspCaches/
+
+# Android Studio user-specific files
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml
 /.idea/workspace.xml
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
+/.idea/deploymentTargetSelector.xml
+
+# Local SDK & environment configs (never commit)
 local.properties
-.kotlin
-.vscode/
+/local.properties
+.env
+.env.*
+!.env.example
+
+# Signing keys, certificates & secrets
 *.jks
 *.keystore
-.env
-app/release/
+*.p12
+*.pem
+*.key
+*.pfx
+keystore.properties
+signing.properties
+secrets.properties
+google-services.json
+app/google-services.json
+
+# Release binaries & debug dumps
+*.apk
+*.aab
+*.idsig
+*.hprof
+*.log
+output-metadata.json
