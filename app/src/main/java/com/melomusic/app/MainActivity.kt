@@ -17,7 +17,6 @@ import com.melomusic.app.ui.DownloadQualityModalSheet
 import com.melomusic.app.ui.LegalCompliancePrefs
 import com.melomusic.app.ui.LegalConsentDialog
 import com.melomusic.app.ui.LocalAudioModalSheet
-import com.melomusic.app.ui.PrivacyAndDataModalSheet
 import com.melomusic.app.ui.SleepTimerModalSheet
 import com.melomusic.app.ui.SoftwareUpdateScene
 import com.melomusic.app.ui.SonicImporterModalSheet
@@ -1708,14 +1707,33 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        var showAccountSheet by remember { mutableStateOf(false) }
         var showAccountDrawer by remember { mutableStateOf(false) }
         var showDrawerPrivacyView by remember { mutableStateOf(false) }
         var showAudioQualityPopup by remember { mutableStateOf(false) }
-        var showPrivacyAndDataSheet by remember { mutableStateOf(false) }
         var showLocalAudioSheet by remember { mutableStateOf(false) }
         var showImportSheet by remember { mutableStateOf(false) }
         var selectedSongForOptions by remember { mutableStateOf<Song?>(null) }
+        var lastRetriedErrorSongId by remember { mutableStateOf<String?>(null) }
+
+        // Automatically clear stale/expired stream URLs and retry once on playback failure
+        LaunchedEffect(playerState.error, playerState.song?.id) {
+            val err = playerState.error
+            val failingSong = playerState.song
+            if (err != null && failingSong != null && failingSong.localPath.isNullOrBlank()) {
+                preResolvedStreamUrls.remove(failingSong.id)
+                saavnRepository.clearStreamCache()
+                if (lastRetriedErrorSongId != failingSong.id) {
+                    lastRetriedErrorSongId = failingSong.id
+                    player.play(failingSong) { target ->
+                        saavnRepository.getStreamUrl(target)?.also {
+                            preResolvedStreamUrls[target.id] = it
+                        }
+                    }
+                }
+            } else if (err == null && failingSong != null && playerState.isPlaying) {
+                lastRetriedErrorSongId = null
+            }
+        }
 
         val currentChaiVersionKey = "${BuildConfig.VERSION_CODE}_${BuildConfig.VERSION_NAME}"
         var showChaiPopup by remember {
@@ -1890,7 +1908,6 @@ class MainActivity : ComponentActivity() {
                 isOpen = showAccountDrawer,
                 isSignedIn = isUserSignedIn,
                 userName = userProfileName.orEmpty(),
-                userEmail = supabaseSync.currentUserEmail.orEmpty(),
                 currentQuality = drawerCurrentQuality,
                 showPrivacyView = showDrawerPrivacyView,
                 onShowPrivacyViewChange = { if (showAccountDrawer) showDrawerPrivacyView = it },
@@ -2659,230 +2676,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (showAccountSheet) {
-                var isEditingName by remember { mutableStateOf(false) }
-                var tempNameInput by remember { mutableStateOf(userProfileName ?: "") }
-                val accountSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-                ModalBottomSheet(
-                    onDismissRequest = { showAccountSheet = false },
-                    sheetState = accountSheetState,
-                    containerColor = DeepSurface
-                ) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(24.dp)
-                            .padding(bottom = 32.dp)
-                    ) {
-                        if (isEditingName) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Text(
-                                    "Enter Your Name",
-                                    color = TextPure,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                BasicTextField(
-                                    value = tempNameInput,
-                                    onValueChange = { tempNameInput = it },
-                                    textStyle = TextStyle(color = TextPure, fontSize = 16.sp),
-                                    singleLine = true,
-                                    cursorBrush = SolidColor(MeloAccent),
-                                    modifier = Modifier.fillMaxWidth()
-                                        .background(VoidBlack, RoundedCornerShape(12.dp))
-                                        .padding(14.dp)
-                                )
-                                Spacer(Modifier.height(14.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(
-                                        onClick = {
-                                            val clean = tempNameInput.trim()
-                                            userProfileName = clean.ifBlank { null }
-                                            prefs.edit()
-                                                .putString("user_profile_name", userProfileName)
-                                                .apply()
-                                            isEditingName = false
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = MeloAccent),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Save", color = TextPure) }
-                                    Button(
-                                        onClick = { isEditingName = false },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.08f)),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("Cancel", color = TextMuted) }
-                                }
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFF14141A))
-                                    .clickable {
-                                        showAccountSheet = false
-                                        if (supabaseSync.isLoggedIn || userProfileName != null) {
-                                            currentRoute = NavRoute.ProfilePortal
-                                        } else {
-                                            currentRoute = NavRoute.AuthPortal
-                                        }
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFFFCD01).copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (supabaseSync.isLoggedIn) Icons.Rounded.VerifiedUser else Icons.Rounded.PersonOutline,
-                                        tint = Color(0xFFFFCD01),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-
-                                Spacer(Modifier.width(14.dp))
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    val firstNameOnly =
-                                        userProfileName?.trim()?.split("\\s+".toRegex())
-                                            ?.firstOrNull()
-                                    Text(
-                                        text = if (!firstNameOnly.isNullOrBlank()) firstNameOnly else "Account",
-                                        color = TextPure,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = (-0.2).sp
-                                    )
-                                    if (supabaseSync.isLoggedIn && !supabaseSync.currentUserEmail.isNullOrBlank()) {
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = supabaseSync.currentUserEmail.orEmpty(),
-                                            color = TextMuted,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                }
-
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowForwardIos,
-                                    contentDescription = null,
-                                    tint = TextMuted,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                        }
-
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    "Import Playlist",
-                                    color = TextPure,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            },
-                            leadingContent = {
-                                Icon(
-                                    Icons.Rounded.CloudDownload,
-                                    tint = Color(0xFFBA68C8),
-                                    contentDescription = null
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable {
-                                showAccountSheet = false
-                                showImportSheet = true
-                            }
-                        )
-                        val currentStreamQuality = remember(showAccountSheet, showAudioQualityPopup) {
-                            prefs.getString("pref_streaming_quality", "Data Saver") ?: "Data Saver"
-                        }
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    "Audio Quality",
-                                    color = TextPure,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            },
-                            trailingContent = {
-                                Text(
-                                    text = currentStreamQuality,
-                                    color = Color(0xFFFFCD01),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            leadingContent = {
-                                Icon(
-                                    Icons.Rounded.GraphicEq,
-                                    tint = Color(0xFFFF7043),
-                                    contentDescription = null
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable {
-                                showAccountSheet = false
-                                showAudioQualityPopup = true
-                            }
-                        )
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    "Check Updates",
-                                    color = TextPure,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            },
-                            leadingContent = {
-                                Icon(
-                                    Icons.Rounded.SystemUpdateAlt,
-                                    tint = Color(0xFF00E5FF),
-                                    contentDescription = null
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable {
-                                showAccountSheet = false
-                                updateReturnRoute = NavRoute.Main
-                                currentRoute = NavRoute.SoftwareUpdate
-                                checkGithubForUpdates(silentBackgroundCheck = false)
-                            }
-                        )
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    "Privacy, Terms & Data",
-                                    color = TextPure,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            },
-                            leadingContent = {
-                                Icon(
-                                    Icons.Rounded.VerifiedUser,
-                                    tint = Color(0xFF66E3A4),
-                                    contentDescription = null
-                                )
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable {
-                                showAccountSheet = false
-                                showPrivacyAndDataSheet = true
-                            }
-                        )
-                    }
-                }
-            }
 
             BuyMeAChaiDialog(
                 visible = showChaiPopup &&
@@ -2999,35 +2792,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (showPrivacyAndDataSheet) {
-                PrivacyAndDataModalSheet(
-                    onDismiss = { showPrivacyAndDataSheet = false },
-                    onExportData = {
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            val exportMap = mapOf(
-                                "exported_at" to System.currentTimeMillis(),
-                                "terms_acceptance" to LegalCompliancePrefs.getAcceptanceSummary(context),
-                                "liked_songs" to likedSongsList.toList(),
-                                "recently_played" to recentlyPlayedList.toList(),
-                                "user_playlists" to userPlaylists.toList()
-                            )
-                            val outDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-                            val outFile = java.io.File(outDir, "melomusic_data_export.json")
-                            outFile.writeText(gson.toJson(exportMap))
-                        }
-                    },
-                    onDeleteAllData = {
-                        likedSongsList.clear()
-                        recentlyPlayedList.clear()
-                        userPlaylists.clear()
-                        prefs.edit().clear().apply()
-                        lifecycleScope.launch(Dispatchers.IO) {
-                            vaultDb.clearAllTables()
-                        }
-                        Toast.makeText(context, "All local data deleted", Toast.LENGTH_SHORT).show()
-                    }
-                )
-            }
 
             pendingDownloadSong?.let { targetDlSong ->
                 DownloadQualityModalSheet(

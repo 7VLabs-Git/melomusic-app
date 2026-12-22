@@ -43,7 +43,6 @@ abstract class MeloVaultDatabase : RoomDatabase() {
                     MeloVaultDatabase::class.java,
                     "melo_sanctuary_vault.db"
                 )
-                    .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
             }

@@ -79,7 +79,6 @@ fun AccountPushOverDrawer(
     isOpen: Boolean,
     isSignedIn: Boolean,
     userName: String,
-    userEmail: String,
     currentQuality: String,
     showPrivacyView: Boolean,
     onShowPrivacyViewChange: (Boolean) -> Unit,

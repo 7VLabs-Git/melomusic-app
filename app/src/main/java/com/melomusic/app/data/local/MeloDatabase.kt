@@ -20,7 +20,7 @@ abstract class MeloDatabase : RoomDatabase() {
                     context.applicationContext,
                     MeloDatabase::class.java,
                     "melo_music_database.db"
-                ).fallbackToDestructiveMigration().build()
+                ).fallbackToDestructiveMigration(dropAllTables = true).build()
                 INSTANCE = instance
                 instance
             }

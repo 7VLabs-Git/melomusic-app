@@ -215,12 +215,32 @@ class MultiSourceMusicEngine(baseClient: OkHttpClient) {
         return this
     }
 
+    @Volatile
+    private var isWarmingVisitorData: Boolean = false
+
+    private fun warmUpVisitorDataAsync() {
+        val now = System.currentTimeMillis()
+        if (!cachedVisitorData.isNullOrBlank() && now - visitorDataFetchedAtMs < 6L * 60L * 60_000L) return
+        if (isWarmingVisitorData) return
+        isWarmingVisitorData = true
+        Thread {
+            try {
+                getOrFetchVisitorData(forceRefresh = false)
+            } finally {
+                isWarmingVisitorData = false
+            }
+        }.start()
+    }
+
     // -------------------------------------------------------------------------
     // 1. YOUTUBE MUSIC SEARCH (Songs-only filter -> fallback to unfiltered)
     // -------------------------------------------------------------------------
     suspend fun searchYouTubeMusic(query: String, limit: Int = 30): List<Song> =
         withContext(Dispatchers.IO) {
-            val visitorData = getOrFetchVisitorData()
+            val visitorData = cachedVisitorData
+            if (visitorData.isNullOrBlank()) {
+                warmUpVisitorDataAsync()
+            }
             val songsOnlyParams = "EgWKAQIIAWoKEAMQBBAJEAoQBQ=="
             val primary = executeYtmSearch(query, songsOnlyParams, visitorData, limit)
             if (primary.isNotEmpty()) return@withContext primary
