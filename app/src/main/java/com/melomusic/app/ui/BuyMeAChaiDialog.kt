@@ -44,13 +44,42 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.melomusic.app.R
 
-private val ChaiCardTop: Color @Composable get() = if (MeloTheme.isLight) Color(0xFFFFF8F2) else Color(0xFF211815)
-private val ChaiCardBottom: Color @Composable get() = if (MeloTheme.isLight) Color(0xFFFFFFFF) else Color(0xFF100E14)
-private val ChaiWarmCream: Color @Composable get() = if (MeloTheme.isLight) Color(0xFF4E2A12) else Color(0xFFFFE0B2)
-private val ChaiGold = Color(0xFFFFCD01)
+private val ChaiCardTop: Color @Composable get() = when {
+    MeloTheme.isSpidey -> Color(0xFF1F0C18)
+    MeloTheme.isSakura -> Color(0xFFFFE5F0)
+    MeloTheme.isLight -> Color(0xFFFFF8F2)
+    else -> Color(0xFF211815)
+}
+private val ChaiCardBottom: Color @Composable get() = when {
+    MeloTheme.isSpidey -> Color(0xFF090E1E)
+    MeloTheme.isSakura -> Color(0xFFFFF8FB)
+    MeloTheme.isLight -> Color(0xFFFFFFFF)
+    else -> Color(0xFF100E14)
+}
+private val ChaiWarmCream: Color @Composable get() = when {
+    MeloTheme.isSpidey -> Color(0xFFFFDDE0)
+    MeloTheme.isSakura -> Color(0xFF6B1D42)
+    MeloTheme.isLight -> Color(0xFF4E2A12)
+    else -> Color(0xFFFFE0B2)
+}
+private val ChaiGold: Color @Composable get() = when {
+    MeloTheme.isSpidey -> Color(0xFFE62429)
+    MeloTheme.isSakura -> Color(0xFFE05288)
+    else -> Color(0xFFFFCD01)
+}
 private val ChaiRose = Color(0xFFFF80AB)
-private val ChaiTextPure: Color @Composable get() = if (MeloTheme.isLight) Color(0xFF1D1614) else Color(0xFFFDF8F5)
-private val ChaiTextMuted: Color @Composable get() = if (MeloTheme.isLight) Color(0xFF5A4E4A) else Color(0xC4FFFFFF)
+private val ChaiTextPure: Color @Composable get() = when {
+    MeloTheme.isSpidey -> Color(0xFFF7F9FF)
+    MeloTheme.isSakura -> Color(0xFF3A1426)
+    MeloTheme.isLight -> Color(0xFF1D1614)
+    else -> Color(0xFFFDF8F5)
+}
+private val ChaiTextMuted: Color @Composable get() = when {
+    MeloTheme.isSpidey -> Color(0xFFB4BFDD)
+    MeloTheme.isSakura -> Color(0xFF7B445E)
+    MeloTheme.isLight -> Color(0xFF5A4E4A)
+    else -> Color(0xC4FFFFFF)
+}
 
 @Composable
 fun BuyMeAChaiDialog(
@@ -221,7 +250,7 @@ fun BuyMeAChaiDialog(
                         ) {
                             Text(
                                 text = "Treat me to a ₹10 chai ☕",
-                                color = Color(0xFF0A0807),
+                                color = if (MeloTheme.isSakura || MeloTheme.isSpidey) Color.White else Color(0xFF0A0807),
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )

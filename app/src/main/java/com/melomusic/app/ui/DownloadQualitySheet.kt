@@ -31,7 +31,7 @@ import com.melomusic.app.data.Song
 
 private val DlSheetBg: Color @Composable get() = MeloTheme.colors.sheetBg
 private val DlCardBg: Color @Composable get() = MeloTheme.colors.cardSurfaceElevated
-private val DlGold = Color(0xFFFFCD01)
+private val DlGold: Color @Composable get() = MeloTheme.accentGold
 private val DlCyan = Color(0xFF00E5FF)
 private val DlEmerald = Color(0xFF00E676)
 private val DlTextPure: Color @Composable get() = MeloTheme.colors.textPure

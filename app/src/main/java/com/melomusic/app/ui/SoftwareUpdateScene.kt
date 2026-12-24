@@ -74,8 +74,8 @@ private val UpdateCardElevated: Color @Composable get() = MeloTheme.colors.cardS
 private val UpdateAccentBlue = Color(0xFF4FD2FF)
 private val UpdateAccentIndigo = Color(0xFF7B61FF)
 private val UpdateAccentEmerald = Color(0xFF34D399)
-private val UpdateAccentGold = Color(0xFFFFCD01)
-private val UpdateAccentRed = Color(0xFFFF5252)
+private val UpdateAccentGold: Color @Composable get() = MeloTheme.accentGold
+private val UpdateAccentRed: Color @Composable get() = MeloTheme.accentPrimary
 private val UpdateTextPure: Color @Composable get() = MeloTheme.colors.textPure
 private val UpdateTextMuted: Color @Composable get() = MeloTheme.colors.textMuted
 
@@ -364,8 +364,18 @@ fun SoftwareUpdateScene(
                                             .background(
                                                 Brush.linearGradient(
                                                     colors = listOf(
-                                                        if (MeloTheme.isLight) Color(0xFFDDEEFF) else Color(0xFF142B47),
-                                                        if (MeloTheme.isLight) Color(0xFFECE8FF) else Color(0xFF181A33),
+                                                        when {
+                                                            MeloTheme.isSpidey -> Color(0xFF340A16)
+                                                            MeloTheme.isSakura -> Color(0xFFFFD6E6)
+                                                            MeloTheme.isLight -> Color(0xFFDDEEFF)
+                                                            else -> Color(0xFF142B47)
+                                                        },
+                                                        when {
+                                                            MeloTheme.isSpidey -> Color(0xFF0F1B3D)
+                                                            MeloTheme.isSakura -> Color(0xFFF3DCF8)
+                                                            MeloTheme.isLight -> Color(0xFFECE8FF)
+                                                            else -> Color(0xFF181A33)
+                                                        },
                                                         UpdateCardGlass
                                                     )
                                                 )
@@ -620,8 +630,18 @@ fun SoftwareUpdateScene(
                                             .background(
                                                 Brush.linearGradient(
                                                     colors = listOf(
-                                                        if (MeloTheme.isLight) Color(0xFFD9F5EA) else Color(0xFF0E2622),
-                                                        if (MeloTheme.isLight) Color(0xFFEBF5FA) else Color(0xFF121622),
+                                                        when {
+                                                            MeloTheme.isSpidey -> Color(0xFF1B0B1E)
+                                                            MeloTheme.isSakura -> Color(0xFFFFDCE9)
+                                                            MeloTheme.isLight -> Color(0xFFD9F5EA)
+                                                            else -> Color(0xFF0E2622)
+                                                        },
+                                                        when {
+                                                            MeloTheme.isSpidey -> Color(0xFF0D1A3B)
+                                                            MeloTheme.isSakura -> Color(0xFFFCE8F3)
+                                                            MeloTheme.isLight -> Color(0xFFEBF5FA)
+                                                            else -> Color(0xFF121622)
+                                                        },
                                                         UpdateCardGlass
                                                     )
                                                 )

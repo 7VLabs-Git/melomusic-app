@@ -42,7 +42,7 @@ import kotlin.math.roundToInt
 private val ImporterSheetBg: Color @Composable get() = MeloTheme.colors.sheetBg
 private val ImporterCardBg: Color @Composable get() = MeloTheme.colors.cardSurfaceElevated
 private val ImporterFieldBg: Color @Composable get() = MeloTheme.colors.inputBg
-private val ImporterGold = Color(0xFFFFCD01)
+private val ImporterGold: Color @Composable get() = MeloTheme.accentGold
 private val ImporterEmerald = Color(0xFF1ED760)
 private val ImporterCyan = Color(0xFF00E5FF)
 private val ImporterTextPure: Color @Composable get() = MeloTheme.colors.textPure

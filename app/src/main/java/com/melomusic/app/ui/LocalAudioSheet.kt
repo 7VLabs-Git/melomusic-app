@@ -48,7 +48,7 @@ import kotlinx.coroutines.launch
 
 private val LocalBg: Color @Composable get() = MeloTheme.colors.sheetBg
 private val LocalCard: Color @Composable get() = MeloTheme.colors.cardSurfaceElevated
-private val LocalGold = Color(0xFFFFCD01)
+private val LocalGold: Color @Composable get() = MeloTheme.accentGold
 private val LocalCyan = Color(0xFF00E5FF)
 private val LocalPure: Color @Composable get() = MeloTheme.colors.textPure
 private val LocalMuted: Color @Composable get() = MeloTheme.colors.textMuted

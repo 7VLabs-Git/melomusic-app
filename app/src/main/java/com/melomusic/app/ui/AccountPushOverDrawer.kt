@@ -60,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -76,7 +77,7 @@ import androidx.compose.ui.unit.sp
 
 private val DrawerBg: Color @Composable get() = MeloTheme.colors.drawerBg
 private val DrawerCard: Color @Composable get() = MeloTheme.colors.drawerCard
-private val DrawerGold = Color(0xFFFFCD01)
+private val DrawerGold: Color @Composable get() = MeloTheme.accentGold
 private val DrawerPure: Color @Composable get() = MeloTheme.colors.textPure
 private val DrawerMuted: Color @Composable get() = MeloTheme.colors.textMuted
 
@@ -96,6 +97,7 @@ fun AccountPushOverDrawer(
     onCheckUpdates: () -> Unit,
     onExportData: () -> Unit,
     onDeleteAllData: () -> Unit,
+    trackAppearanceBounds: Boolean = false,
     onAppearanceCardBoundsChanged: (Rect) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -211,11 +213,17 @@ fun AccountPushOverDrawer(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { coords ->
-                                if (isOpen) {
-                                    onAppearanceCardBoundsChanged(coords.boundsInRoot())
+                            .then(
+                                if (trackAppearanceBounds) {
+                                    Modifier.onGloballyPositioned { coords ->
+                                        if (isOpen) {
+                                            onAppearanceCardBoundsChanged(coords.boundsInRoot())
+                                        }
+                                    }
+                                } else {
+                                    Modifier
                                 }
-                            }
+                            )
                             .clip(RoundedCornerShape(16.dp))
                             .background(DrawerCard)
                             .padding(horizontal = 12.dp, vertical = 12.dp)
@@ -247,19 +255,40 @@ fun AccountPushOverDrawer(
                                 text = "Appearance",
                                 color = DrawerPure,
                                 fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
                             )
+                            if (MeloTheme.isSakura || MeloTheme.isSpidey) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            if (MeloTheme.isSpidey) Color(0xFFE62429).copy(alpha = 0.24f)
+                                            else Color(0xFFFF8AB5).copy(alpha = 0.25f)
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = if (MeloTheme.isSpidey) "Spidey" else "Sakura",
+                                        color = if (MeloTheme.isSpidey) Color(0xFFFF5E66) else Color(0xFFC22D68),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
+                        val specialLocked = MeloTheme.isSakura || MeloTheme.isSpidey
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .alpha(if (specialLocked) 0.45f else 1f)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MeloTheme.colors.glassSubtle)
                                 .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             MeloThemeMode.entries.forEach { mode ->
-                                val selected = mode == themeMode
+                                val selected = !specialLocked && mode == themeMode
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -267,7 +296,7 @@ fun AccountPushOverDrawer(
                                         .background(
                                             if (selected) DrawerGold else Color.Transparent
                                         )
-                                        .clickable(enabled = isOpen) {
+                                        .clickable(enabled = isOpen && !specialLocked) {
                                             onThemeModeChange(mode)
                                         }
                                         .padding(vertical = 8.dp),
@@ -281,6 +310,16 @@ fun AccountPushOverDrawer(
                                     )
                                 }
                             }
+                        }
+                        if (specialLocked) {
+                            Spacer(Modifier.height(7.dp))
+                            Text(
+                                text = "Tap the Melo logo on Home to switch themes",
+                                color = DrawerMuted,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 2.dp)
+                            )
                         }
                     }
 

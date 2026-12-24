@@ -33,8 +33,8 @@ private val VoidBlack: Color @Composable get() = MeloTheme.colors.voidBg
 private val DeepSurface: Color @Composable get() = MeloTheme.colors.sheetBg
 private val CardSurface: Color @Composable get() = MeloTheme.colors.cardSurfaceElevated
 private val MeloCyan = Color(0xFF00E5FF)
-private val MeloGold = Color(0xFFFFCD01)
-private val MeloAccent = Color(0xFFFF5252)
+private val MeloGold: Color @Composable get() = MeloTheme.accentGold
+private val MeloAccent: Color @Composable get() = MeloTheme.accentPrimary
 private val TextPure: Color @Composable get() = MeloTheme.colors.textPure
 private val TextMuted: Color @Composable get() = MeloTheme.colors.textMuted
 

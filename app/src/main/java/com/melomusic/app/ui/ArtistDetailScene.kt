@@ -65,7 +65,7 @@ import kotlinx.coroutines.launch
 
 private val ArtistVoid: Color @Composable get() = MeloTheme.colors.voidBg
 private val ArtistCard: Color @Composable get() = MeloTheme.colors.cardSurface
-private val ArtistGold = Color(0xFFFFCD01)
+private val ArtistGold: Color @Composable get() = MeloTheme.accentGold
 private val ArtistPure: Color @Composable get() = MeloTheme.colors.textPure
 private val ArtistMuted: Color @Composable get() = MeloTheme.colors.textMuted
 
@@ -155,7 +155,12 @@ fun ArtistDetailScene(
                                 .background(
                                     Brush.verticalGradient(
                                         listOf(
-                                            if (MeloTheme.isLight) Color(0xFF7B5CFF).copy(alpha = 0.28f) else Color(0xFF282042),
+                                            when {
+                                                MeloTheme.isSpidey -> Color(0xFF360B18)
+                                                MeloTheme.isSakura -> Color(0xFFFFB6D2)
+                                                MeloTheme.isLight -> Color(0xFF7B5CFF).copy(alpha = 0.28f)
+                                                else -> Color(0xFF282042)
+                                            },
                                             ArtistVoid
                                         )
                                     )
