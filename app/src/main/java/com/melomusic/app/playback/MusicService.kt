@@ -192,6 +192,7 @@ class MusicService : MediaSessionService() {
 
             override fun onPlayerError(error: PlaybackException) {
                 acquireTransitionWakeLock()
+                val resumePositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val recoveryCallback = onPlaybackErrorRecovery
                 if (recoveryCallback != null) {
                     recoveryCallback.invoke()
@@ -200,13 +201,14 @@ class MusicService : MediaSessionService() {
                 serviceScope.launch(Dispatchers.IO) {
                     val current = PlaybackQueueManager.getCurrentSong()
                     if (current != null) {
-                        // Refresh expired CDN link
-                        val refreshedUrl = repository.getRemoteDecryptedUrl(current)
-                            ?: repository.getStreamUrl(current)
+                        // Refresh expired stream URL and resume from the exact position
+                        repository.clearStreamCache()
+                        val refreshedUrl = repository.getStreamUrl(current)
+                            ?: repository.getRemoteDecryptedUrl(current)
                         if (!refreshedUrl.isNullOrBlank()) {
                             PlaybackQueueManager.cacheStreamUrl(current.id, refreshedUrl)
                             withContext(Dispatchers.Main) {
-                                playCurrentSongInternal(current, refreshedUrl, exoPlayer.currentPosition)
+                                playCurrentSongInternal(current, refreshedUrl, resumePositionMs)
                             }
                         }
                     }

@@ -108,14 +108,18 @@ class PlayerConnection(
         controller = null
     }
 
-    fun play(song: Song, resolveStreamUrl: suspend (Song) -> String?) {
+    fun play(
+        song: Song,
+        startPositionMs: Long = 0L,
+        resolveStreamUrl: suspend (Song) -> String?
+    ) {
         scope.launch {
             _state.value = _state.value.copy(
                 song = song,
                 isBuffering = true,
                 isEnded = false,
                 error = null,
-                positionMs = 0L
+                positionMs = startPositionMs.coerceAtLeast(0L)
             )
             val rawUrl = runCatching { resolveStreamUrl(song) }.getOrNull()
             if (rawUrl.isNullOrBlank()) {
@@ -149,7 +153,11 @@ class PlayerConnection(
                 .build()
 
             controller?.apply {
-                setMediaItem(item)
+                if (startPositionMs > 0L) {
+                    setMediaItem(item, startPositionMs)
+                } else {
+                    setMediaItem(item)
+                }
                 prepare()
                 playWhenReady = true
                 play()

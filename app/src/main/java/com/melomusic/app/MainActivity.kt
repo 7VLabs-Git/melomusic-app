@@ -523,9 +523,17 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch(Dispatchers.Main.immediate) {
                 val currentSong = player.state.value.song ?: currentQueue.getOrNull(currentQueueIndex)
                 if (currentSong != null && !userPausedManually) {
-                    player.play(currentSong) { target ->
-                        resolvePlayableUrl(target) ?: saavnRepository.getRemoteDecryptedUrl(target)
-                        ?: saavnRepository.getStreamUrl(target)
+                    val resumePosMs = maxOf(
+                        currentPlaybackPositionMs.toLong(),
+                        player.state.value.positionMs
+                    ).coerceAtLeast(0L)
+                    preResolvedStreamUrls.remove(currentSong.id)
+                    saavnRepository.clearStreamCache()
+                    player.play(currentSong, startPositionMs = resumePosMs) { target ->
+                        saavnRepository.getStreamUrl(target)?.also {
+                            preResolvedStreamUrls[target.id] = it
+                        } ?: resolvePlayableUrl(target)
+                            ?: saavnRepository.getRemoteDecryptedUrl(target)
                     }
                 }
             }
@@ -1715,16 +1723,20 @@ class MainActivity : ComponentActivity() {
         var selectedSongForOptions by remember { mutableStateOf<Song?>(null) }
         var lastRetriedErrorSongId by remember { mutableStateOf<String?>(null) }
 
-        // Automatically clear stale/expired stream URLs and retry once on playback failure
+        // Automatically clear stale/expired stream URLs and retry once from the exact position on playback failure
         LaunchedEffect(playerState.error, playerState.song?.id) {
             val err = playerState.error
             val failingSong = playerState.song
-            if (err != null && failingSong != null && failingSong.localPath.isNullOrBlank()) {
+            if (err != null && failingSong != null && failingSong.localPath.isNullOrBlank() && !userPausedManually) {
+                val resumePosMs = maxOf(
+                    currentPlaybackPositionMs.toLong(),
+                    playerState.positionMs
+                ).coerceAtLeast(0L)
                 preResolvedStreamUrls.remove(failingSong.id)
                 saavnRepository.clearStreamCache()
                 if (lastRetriedErrorSongId != failingSong.id) {
                     lastRetriedErrorSongId = failingSong.id
-                    player.play(failingSong) { target ->
+                    player.play(failingSong, startPositionMs = resumePosMs) { target ->
                         saavnRepository.getStreamUrl(target)?.also {
                             preResolvedStreamUrls[target.id] = it
                         }
@@ -8878,11 +8890,11 @@ class MainActivity : ComponentActivity() {
                             lyricsTransitionProgress
                         ) + offsetY1
                     )
-                    val r1 = size.width * 0.78f * auraScale
+                    val r1 = size.width * 0.92f * auraScale
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to effectivePrimaryOrb.copy(alpha = 0.78f),
-                            0.48f to effectivePrimaryOrb.copy(alpha = 0.30f),
+                            0.0f to effectivePrimaryOrb.copy(alpha = 0.96f),
+                            0.50f to effectivePrimaryOrb.copy(alpha = 0.48f),
                             1.0f to Color.Transparent,
                             center = c1,
                             radius = r1
@@ -8898,11 +8910,11 @@ class MainActivity : ComponentActivity() {
                             lyricsTransitionProgress
                         ) - offsetY1
                     )
-                    val r2 = size.width * 0.74f * auraScale
+                    val r2 = size.width * 0.88f * auraScale
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to effectiveSecondaryOrb.copy(alpha = 0.72f),
-                            0.48f to effectiveSecondaryOrb.copy(alpha = 0.26f),
+                            0.0f to effectiveSecondaryOrb.copy(alpha = 0.92f),
+                            0.50f to effectiveSecondaryOrb.copy(alpha = 0.44f),
                             1.0f to Color.Transparent,
                             center = c2,
                             radius = r2
@@ -8916,9 +8928,9 @@ class MainActivity : ComponentActivity() {
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
                         listOf(
-                            VoidBlack.copy(alpha = lerp(0.0f, 0.28f, lyricsTransitionProgress)),
-                            VoidBlack.copy(alpha = lerp(0.35f, 0.55f, lyricsTransitionProgress)),
-                            VoidBlack.copy(alpha = 0.88f)
+                            VoidBlack.copy(alpha = lerp(0.0f, 0.22f, lyricsTransitionProgress)),
+                            VoidBlack.copy(alpha = lerp(0.20f, 0.42f, lyricsTransitionProgress)),
+                            VoidBlack.copy(alpha = 0.74f)
                         )
                     )
                 )
@@ -9253,44 +9265,25 @@ class MainActivity : ComponentActivity() {
                                 animationSpec = spring(dampingRatio = 0.52f, stiffness = 500f),
                                 label = "play_scale"
                             )
-                            val haloPulse by infinite.animateFloat(
-                                initialValue = 1.0f,
-                                targetValue = 1.18f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(1600, easing = FastOutSlowInEasing),
-                                    repeatMode = RepeatMode.Reverse
-                                ),
-                                label = "play_halo_pulse"
+                            val playCornerRadius by animateDpAsState(
+                                targetValue = if (isPlaying) 22.dp else 38.dp,
+                                animationSpec = spring(dampingRatio = 0.68f, stiffness = 360f),
+                                label = "play_btn_shape"
                             )
-                            val haloAlpha by animateFloatAsState(
-                                targetValue = if (isPlaying) 0.36f else 0f,
-                                animationSpec = tween(400),
-                                label = "play_halo_alpha"
-                            )
+                            val playShape = RoundedCornerShape(playCornerRadius)
 
                             Box(contentAlignment = Alignment.Center) {
-                                // Breathing Artwork-Colored Halo behind Play/Pause Orb
-                                if (haloAlpha > 0.01f) {
-                                    Box(
-                                        Modifier
-                                            .size(76.dp)
-                                            .scale(haloPulse)
-                                            .clip(CircleShape)
-                                            .background(artworkColor.copy(alpha = haloAlpha))
-                                    )
-                                }
-
                                 Box(
                                     Modifier
                                         .size(76.dp)
                                         .scale(scale)
                                         .shadow(
-                                            elevation = if (isPlaying) 24.dp else 8.dp,
-                                            shape = CircleShape,
-                                            ambientColor = artworkColor,
-                                            spotColor = artworkColor
+                                            elevation = 10.dp,
+                                            shape = playShape,
+                                            ambientColor = Color.Black.copy(alpha = 0.45f),
+                                            spotColor = Color.Black.copy(alpha = 0.55f)
                                         )
-                                        .clip(CircleShape)
+                                        .clip(playShape)
                                         .background(TextPure)
                                         .clickable(
                                             interactionSource = interactionSource,
@@ -11022,12 +11015,12 @@ class MainActivity : ComponentActivity() {
                 .clip(RoundedCornerShape(35.dp))
                 // 1. Opaque Obsidian Base so background text never bleeds through
                 .background(Color(0xF808080C))
-                // 2. Subtle Left Artwork Ambient Spotlight
+                // 2. Bright Vivid Artwork Ambient Spotlight
                 .background(
                     Brush.horizontalGradient(
-                        0.0f to artworkColor.copy(alpha = 0.32f),
-                        0.45f to secondaryColor.copy(alpha = 0.10f),
-                        1.0f to Color.Transparent
+                        0.0f to artworkColor.copy(alpha = 0.62f),
+                        0.48f to secondaryColor.copy(alpha = 0.32f),
+                        1.0f to artworkColor.copy(alpha = 0.12f)
                     )
                 )
                 // 3. Specular Glass Rim Border
@@ -11491,22 +11484,13 @@ class MainActivity : ComponentActivity() {
         Row(
             modifier = modifier
                 .shadow(
-                    elevation = 24.dp,
+                    elevation = 22.dp,
                     shape = RoundedCornerShape(32.dp),
                     ambientColor = smoothActiveTint.copy(alpha = 0.45f),
                     spotColor = smoothActiveTint.copy(alpha = 0.55f)
                 )
                 .clip(RoundedCornerShape(32.dp))
-                .background(Color(0xF209090E))
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            smoothActiveTint.copy(alpha = if (selectedTab == MeloTab.HOME) 0.16f else 0.03f),
-                            smoothActiveTint.copy(alpha = if (selectedTab == MeloTab.EXPLORE) 0.16f else 0.05f),
-                            smoothActiveTint.copy(alpha = if (selectedTab == MeloTab.LIBRARY) 0.16f else 0.03f)
-                        )
-                    )
-                )
+                .background(Color(0xFF0F0F16))
                 .padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -11517,13 +11501,18 @@ class MainActivity : ComponentActivity() {
                 val isPressed by interactionSource.collectIsPressedAsState()
 
                 val pressScale by animateFloatAsState(
-                    targetValue = if (isPressed) 0.90f else if (isSelected) 1.03f else 1f,
-                    animationSpec = spring(dampingRatio = 0.55f, stiffness = 480f),
+                    targetValue = if (isPressed) 0.86f else if (isSelected) 1.04f else 1f,
+                    animationSpec = spring(dampingRatio = 0.50f, stiffness = 440f),
                     label = "nav_tab_press_scale"
                 )
+                val iconBounce by animateFloatAsState(
+                    targetValue = if (isSelected) 1.12f else 1f,
+                    animationSpec = spring(dampingRatio = 0.46f, stiffness = 420f),
+                    label = "nav_icon_bounce"
+                )
                 val pillBgAlpha by animateFloatAsState(
-                    targetValue = if (isSelected) 0.22f else 0f,
-                    animationSpec = tween(240, easing = FastOutSlowInEasing),
+                    targetValue = if (isSelected) 1f else 0f,
+                    animationSpec = spring(dampingRatio = 0.70f, stiffness = 380f),
                     label = "nav_pill_bg_alpha"
                 )
 
@@ -11532,14 +11521,7 @@ class MainActivity : ComponentActivity() {
                         .height(44.dp)
                         .scale(pressScale)
                         .clip(RoundedCornerShape(22.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    tab.activeTint.copy(alpha = pillBgAlpha),
-                                    tab.activeTint.copy(alpha = pillBgAlpha * 0.5f)
-                                )
-                            )
-                        )
+                        .background(tab.activeTint.copy(alpha = pillBgAlpha))
                         .clickable(
                             interactionSource = interactionSource,
                             indication = null
@@ -11557,19 +11539,21 @@ class MainActivity : ComponentActivity() {
                     Icon(
                         imageVector = tab.icon,
                         contentDescription = tab.label,
-                        tint = if (isSelected) tab.activeTint else TextMuted,
-                        modifier = Modifier.size(20.dp)
+                        tint = if (isSelected) Color(0xFF0B0B10) else TextMuted,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .scale(iconBounce)
                     )
                     AnimatedVisibility(
                         visible = isSelected,
                         enter = expandHorizontally(
                             expandFrom = Alignment.Start,
-                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f)
-                        ) + fadeIn(tween(180)),
+                            animationSpec = spring(dampingRatio = 0.58f, stiffness = 380f)
+                        ) + fadeIn(tween(160)),
                         exit = shrinkHorizontally(
                             shrinkTowards = Alignment.Start,
-                            animationSpec = tween(160)
-                        ) + fadeOut(tween(120))
+                            animationSpec = spring(dampingRatio = 0.80f, stiffness = 440f)
+                        ) + fadeOut(tween(110))
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Spacer(Modifier.width(8.dp))
@@ -11577,7 +11561,7 @@ class MainActivity : ComponentActivity() {
                                 text = tab.label,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = TextPure
+                                color = Color(0xFF0B0B10)
                             )
                         }
                     }
