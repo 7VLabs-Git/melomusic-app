@@ -12,14 +12,26 @@ import com.melomusic.app.playback.SleepTimerManager
 import com.melomusic.app.playback.formatSleepTimerCountdown
 import com.melomusic.app.ui.BuyMeAChaiDialog
 import com.melomusic.app.ui.AccountPushOverDrawer
+import com.melomusic.app.ui.AppearanceTutorialOverlay
+import com.melomusic.app.ui.AppearanceTutorialStep
 import com.melomusic.app.ui.ArtistDetailScene
+import com.melomusic.app.ui.DarkMeloColors
 import com.melomusic.app.ui.DownloadQualityModalSheet
+import com.melomusic.app.ui.ForceDarkMeloTheme
 import com.melomusic.app.ui.LegalCompliancePrefs
 import com.melomusic.app.ui.LegalConsentDialog
+import com.melomusic.app.ui.LightMeloColors
 import com.melomusic.app.ui.LocalAudioModalSheet
+import com.melomusic.app.ui.LocalIsLightMode
+import com.melomusic.app.ui.LocalMeloColors
+import com.melomusic.app.ui.MeloTheme
+import com.melomusic.app.ui.MeloThemeMode
 import com.melomusic.app.ui.SleepTimerModalSheet
 import com.melomusic.app.ui.SoftwareUpdateScene
 import com.melomusic.app.ui.SonicImporterModalSheet
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import java.util.concurrent.ConcurrentHashMap
 import com.melomusic.app.data.AuthResult
 import com.melomusic.app.data.CloudVaultSnapshot
@@ -99,6 +111,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -111,6 +124,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -168,12 +182,12 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val VoidBlack = Color(0xFF030304)
-private val DeepSurface = Color(0xFF0D0D11)
-private val GlassSurface = Color(0x18FFFFFF)
-private val TextPure = Color(0xFFFFFFFF)
-private val TextMuted = Color(0x9EFFFFFF)
-private val TextSubtle = Color(0x60FFFFFF)
+private val VoidBlack: Color @Composable get() = MeloTheme.colors.voidBg
+private val DeepSurface: Color @Composable get() = MeloTheme.colors.deepSurface
+private val GlassSurface: Color @Composable get() = MeloTheme.colors.glassSurface
+private val TextPure: Color @Composable get() = MeloTheme.colors.textPure
+private val TextMuted: Color @Composable get() = MeloTheme.colors.textMuted
+private val TextSubtle: Color @Composable get() = MeloTheme.colors.textSubtle
 private val MeloAccent = Color(0xFFFF5252)
 
 val PRESET_COVERS = listOf(
@@ -397,6 +411,7 @@ class MainActivity : ComponentActivity() {
 
 
     private var userProfileName by mutableStateOf<String?>(null)
+    private var themeMode by mutableStateOf(MeloThemeMode.DARK)
     private var currentRoute by mutableStateOf<NavRoute>(NavRoute.Main)
     private var updateReturnRoute by mutableStateOf<NavRoute>(NavRoute.Main)
     private var playlistReturnRoute by mutableStateOf<NavRoute>(NavRoute.Main)
@@ -462,6 +477,7 @@ class MainActivity : ComponentActivity() {
 
         prefs = getSharedPreferences("melo_vault", Context.MODE_PRIVATE)
         userProfileName = prefs.getString("user_profile_name", null)
+        themeMode = MeloThemeMode.fromPref(prefs.getString("theme_mode", MeloThemeMode.DARK.prefKey))
         loadPersistedStateAsync()
 
         createUpdateNotificationChannel()
@@ -569,7 +585,21 @@ class MainActivity : ComponentActivity() {
         }
         handleGoogleOAuthRedirect(intent)
 
-        setContent { MeloRoot() }
+        setContent {
+            val systemDark = isSystemInDarkTheme()
+            val isLight = when (themeMode) {
+                MeloThemeMode.LIGHT -> true
+                MeloThemeMode.DARK -> false
+                MeloThemeMode.SYSTEM -> !systemDark
+            }
+            val palette = if (isLight) LightMeloColors else DarkMeloColors
+            CompositionLocalProvider(
+                LocalMeloColors provides palette,
+                LocalIsLightMode provides isLight
+            ) {
+                MeloRoot()
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1686,6 +1716,16 @@ class MainActivity : ComponentActivity() {
         var currentTab by remember { mutableStateOf(MeloTab.HOME) }
         var playerTier by remember { mutableStateOf(PlayerTier.MINI) }
 
+        val view = LocalView.current
+        val useLightSystemBars = MeloTheme.isLight &&
+            currentRoute !is NavRoute.PlaylistDetail &&
+            currentRoute !is NavRoute.ArtistDetail
+        SideEffect {
+            val controller = WindowCompat.getInsetsController(context.window, view)
+            controller.isAppearanceLightStatusBars = useLightSystemBars
+            controller.isAppearanceLightNavigationBars = useLightSystemBars
+        }
+
         fun dismissKeyboard() {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
@@ -1752,6 +1792,71 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(
                 prefs.getString("chai_dismissed_version", null) != currentChaiVersionKey
             )
+        }
+        var showLegalConsentDialog by remember {
+            mutableStateOf(!LegalCompliancePrefs.isAccepted(context))
+        }
+
+        // One-time-per-update game-style tutorial for the new Appearance (Light/Dark/System) feature
+        val currentTutorialVersionKey = "${BuildConfig.VERSION_CODE}_${BuildConfig.VERSION_NAME}"
+        var tutorialPending by remember {
+            mutableStateOf(
+                prefs.getString("appearance_tutorial_seen_version", null) != currentTutorialVersionKey
+            )
+        }
+        var tutorialStep by remember { mutableStateOf(AppearanceTutorialStep.NONE) }
+        var accountIconBounds by remember { mutableStateOf<Rect?>(null) }
+        var appearanceCardBounds by remember { mutableStateOf<Rect?>(null) }
+        var waitingForDrawerTutorial by remember { mutableStateOf(false) }
+
+        fun markAppearanceTutorialSeen() {
+            tutorialStep = AppearanceTutorialStep.NONE
+            tutorialPending = false
+            waitingForDrawerTutorial = false
+            prefs.edit().putString("appearance_tutorial_seen_version", currentTutorialVersionKey).apply()
+        }
+
+        LaunchedEffect(
+            tutorialPending,
+            showChaiPopup,
+            showLegalConsentDialog,
+            currentRoute,
+            currentTab,
+            playerTier,
+            accountIconBounds
+        ) {
+            if (tutorialPending &&
+                tutorialStep == AppearanceTutorialStep.NONE &&
+                !waitingForDrawerTutorial &&
+                !showChaiPopup &&
+                !showLegalConsentDialog &&
+                currentRoute == NavRoute.Main &&
+                currentTab == MeloTab.HOME &&
+                playerTier == PlayerTier.MINI &&
+                !showAccountDrawer &&
+                accountIconBounds != null
+            ) {
+                delay(450)
+                if (tutorialPending && !showChaiPopup && !showLegalConsentDialog && !showAccountDrawer) {
+                    tutorialStep = AppearanceTutorialStep.TAP_ACCOUNT_ICON
+                }
+            }
+        }
+
+        LaunchedEffect(waitingForDrawerTutorial, showAccountDrawer, appearanceCardBounds) {
+            if (waitingForDrawerTutorial && showAccountDrawer) {
+                delay(420) // Wait for push-over drawer slide animation to settle
+                if (waitingForDrawerTutorial && showAccountDrawer && appearanceCardBounds != null) {
+                    waitingForDrawerTutorial = false
+                    tutorialStep = AppearanceTutorialStep.CHOOSE_APPEARANCE
+                }
+            }
+        }
+
+        LaunchedEffect(showAccountDrawer, tutorialStep) {
+            if (!showAccountDrawer && tutorialStep == AppearanceTutorialStep.CHOOSE_APPEARANCE) {
+                markAppearanceTutorialSeen()
+            }
         }
 
         var extractedArtworkColor by remember { mutableStateOf(Color(0xFFFF5252)) }
@@ -1914,13 +2019,18 @@ class MainActivity : ComponentActivity() {
         }
         val isUserSignedIn = supabaseSync.isLoggedIn || userProfileName != null
 
-        Box(Modifier.fillMaxSize().background(Color(0xFF0A0A11))) {
+        Box(Modifier.fillMaxSize().background(MeloTheme.colors.drawerBg)) {
             // Drawer stays mounted behind opaque main screen — pure translationX, zero offscreen alpha blend buffer!
             AccountPushOverDrawer(
                 isOpen = showAccountDrawer,
                 isSignedIn = isUserSignedIn,
                 userName = userProfileName.orEmpty(),
                 currentQuality = drawerCurrentQuality,
+                themeMode = themeMode,
+                onThemeModeChange = { newMode ->
+                    themeMode = newMode
+                    prefs.edit().putString("theme_mode", newMode.prefKey).apply()
+                },
                 showPrivacyView = showDrawerPrivacyView,
                 onShowPrivacyViewChange = { if (showAccountDrawer) showDrawerPrivacyView = it },
                 onOpenProfile = {
@@ -1973,6 +2083,9 @@ class MainActivity : ComponentActivity() {
                     showAccountDrawer = false
                     Toast.makeText(context, "All local data deleted", Toast.LENGTH_SHORT).show()
                 },
+                onAppearanceCardBoundsChanged = { rect ->
+                    appearanceCardBounds = rect
+                },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .width(drawerWidth)
@@ -1982,6 +2095,7 @@ class MainActivity : ComponentActivity() {
                     }
             )
 
+            val isLightMode = MeloTheme.isLight
             // Main Content Wrapper: right-edge TransformOrigin keeps ZERO dead gap while pushing left smoothly
             Box(
                 modifier = Modifier
@@ -1994,12 +2108,13 @@ class MainActivity : ComponentActivity() {
                         scaleX = pushScale
                         scaleY = pushScale
                         shape = drawerCardShape
+                        shadowElevation = if (isLightMode && p > 0.001f) 24.dp.toPx() * p else 0f
                         clip = p > 0.0005f
                     }
                     .drawWithContent {
                         drawContent()
                         val p = drawerProgressState.value
-                        if (p > 0.001f) {
+                        if (!isLightMode && p > 0.001f) {
                             drawRect(Color.Black.copy(alpha = 0.24f * p))
                         }
                     }
@@ -2060,7 +2175,8 @@ class MainActivity : ComponentActivity() {
                                         onAccountClick = {
                                             showDrawerPrivacyView = false
                                             showAccountDrawer = true
-                                        }
+                                        },
+                                        onAccountIconBoundsChanged = { rect -> accountIconBounds = rect }
                                     )
 
                                     MeloTab.EXPLORE -> ExploreScene(
@@ -2128,7 +2244,8 @@ class MainActivity : ComponentActivity() {
                                                 route.cover,
                                                 route.songs.toMutableList()
                                             )
-                                    PlaylistDetailScene(
+                                    ForceDarkMeloTheme {
+                                        PlaylistDetailScene(
                                         playlist = targetPlaylist,
                                         onPlay = { s, q -> startSongPlayback(s, q) },
                                         onDelete = {
@@ -2154,7 +2271,8 @@ class MainActivity : ComponentActivity() {
                                             currentRoute = back
                                         },
                                         repo = saavnRepository
-                                    )
+                                        )
+                                    }
                                 }
 
                                 is NavRoute.LikedSongs -> SongCollectionDetailScene(
@@ -2209,7 +2327,11 @@ class MainActivity : ComponentActivity() {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = backgroundDimAlpha))
+                        .background(
+                            Color.Black.copy(
+                                alpha = if (MeloTheme.isLight) backgroundDimAlpha * 0.45f else backgroundDimAlpha
+                            )
+                        )
                 )
             }
 
@@ -2700,15 +2822,38 @@ class MainActivity : ComponentActivity() {
                 }
             )
 
-            var showLegalConsentDialog by remember {
-                mutableStateOf(!LegalCompliancePrefs.isAccepted(context))
-            }
-
             if (showLegalConsentDialog) {
                 LegalConsentDialog(
                     onAccepted = { showLegalConsentDialog = false }
                 )
             }
+
+            AppearanceTutorialOverlay(
+                step = tutorialStep,
+                accountIconBounds = accountIconBounds,
+                appearanceCardBounds = appearanceCardBounds,
+                onStep1TargetTapped = {
+                    tutorialStep = AppearanceTutorialStep.NONE
+                    waitingForDrawerTutorial = true
+                    showDrawerPrivacyView = false
+                    showAccountDrawer = true
+                },
+                onStep2ModeCycleTapped = { tapOffset ->
+                    val card = appearanceCardBounds
+                    if (card != null && card.width > 0f) {
+                        val relX = ((tapOffset.x - card.left) / card.width).coerceIn(0f, 1f)
+                        val chosen = when {
+                            relX < 0.34f -> MeloThemeMode.DARK
+                            relX < 0.67f -> MeloThemeMode.LIGHT
+                            else -> MeloThemeMode.SYSTEM
+                        }
+                        themeMode = chosen
+                        prefs.edit().putString("theme_mode", chosen.prefKey).apply()
+                    }
+                },
+                onFinish = { markAppearanceTutorialSeen() },
+                onSkip = { markAppearanceTutorialSeen() }
+            )
 
             if (showAudioQualityPopup) {
                 var selectedQuality by remember {
@@ -2720,7 +2865,7 @@ class MainActivity : ComponentActivity() {
                 Dialog(onDismissRequest = { showAudioQualityPopup = false }) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        color = Color(0xFF14141C),
+                        color = MeloTheme.colors.cardSurface,
                         tonalElevation = 8.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -2746,7 +2891,7 @@ class MainActivity : ComponentActivity() {
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(
                                             if (isSelected) Color(0xFFFFCD01).copy(alpha = 0.14f)
-                                            else Color(0xFF1C1C26)
+                                            else MeloTheme.colors.cardSurfaceElevated
                                         )
                                         .clickable {
                                             selectedQuality = option
@@ -2782,7 +2927,7 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     Text(
                                         text = option,
-                                        color = if (isSelected) Color(0xFFFFCD01) else TextPure,
+                                        color = if (isSelected) (if (MeloTheme.isLight) Color(0xFF9C7200) else Color(0xFFFFCD01)) else TextPure,
                                         fontSize = 15.sp,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                     )
@@ -2790,7 +2935,7 @@ class MainActivity : ComponentActivity() {
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
                                             contentDescription = "Selected",
-                                            tint = Color(0xFFFFCD01),
+                                            tint = if (MeloTheme.isLight) Color(0xFF9C7200) else Color(0xFFFFCD01),
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -3468,8 +3613,10 @@ class MainActivity : ComponentActivity() {
             ),
             label = "shimmer_offset"
         )
+        val shimmerBase = MeloTheme.colors.shimmerBase
+        val shimmerHighlight = MeloTheme.colors.shimmerHighlight
         return Brush.linearGradient(
-            colors = listOf(Color(0xFF12121B), Color(0xFF232333), Color(0xFF12121B)),
+            colors = listOf(shimmerBase, shimmerHighlight, shimmerBase),
             start = Offset(translateAnim, 0f),
             end = Offset(translateAnim + 380f, 220f)
         )
@@ -3492,6 +3639,7 @@ class MainActivity : ComponentActivity() {
         isPaused: Boolean = false,
         modifier: Modifier = Modifier
     ) {
+        val isLight = MeloTheme.isLight
         if (!isActive) {
             // 0% GPU static fallback when covered by Expanded Player or screen is off
             Box(
@@ -3500,7 +3648,7 @@ class MainActivity : ComponentActivity() {
                     .height(500.dp)
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color(0xFF140D26),
+                            0.0f to if (isLight) Color(0xFF7B5CFF).copy(alpha = 0.28f) else Color(0xFF140D26),
                             0.65f to VoidBlack.copy(alpha = 0.90f),
                             1.0f to VoidBlack
                         )
@@ -3591,6 +3739,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 val w = size.width
                 val h = size.height
+                val orbBlend = if (isLight) BlendMode.SrcOver else BlendMode.Screen
 
                 // Orb 1: Prominent Vivid Top-Left Crown
                 val c1 = Offset(
@@ -3601,16 +3750,16 @@ class MainActivity : ComponentActivity() {
 
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to colorA.copy(alpha = 0.92f),
-                        0.40f to colorA.copy(alpha = 0.62f),
-                        0.74f to colorB.copy(alpha = 0.24f),
+                        0.0f to colorA.copy(alpha = if (isLight) 0.78f else 0.92f),
+                        0.40f to colorA.copy(alpha = if (isLight) 0.52f else 0.62f),
+                        0.74f to colorB.copy(alpha = if (isLight) 0.26f else 0.24f),
                         1.0f to Color.Transparent,
                         center = c1,
                         radius = r1
                     ),
                     radius = r1,
                     center = c1,
-                    blendMode = BlendMode.Screen
+                    blendMode = orbBlend
                 )
 
                 // Orb 2: Prominent Vivid Top-Right Wing
@@ -3622,15 +3771,15 @@ class MainActivity : ComponentActivity() {
 
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to colorB.copy(alpha = 0.88f),
-                        0.42f to colorC.copy(alpha = 0.50f),
+                        0.0f to colorB.copy(alpha = if (isLight) 0.72f else 0.88f),
+                        0.42f to colorC.copy(alpha = if (isLight) 0.44f else 0.50f),
                         0.80f to Color.Transparent,
                         center = c2,
                         radius = r2
                     ),
                     radius = r2,
                     center = c2,
-                    blendMode = BlendMode.Screen
+                    blendMode = orbBlend
                 )
 
                 // Orb 3: Vivid Center Atmospheric Core
@@ -3641,15 +3790,15 @@ class MainActivity : ComponentActivity() {
                 val r3 = w * 0.68f * ((breathPrimary + breathSecondary) * 0.5f)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to colorC.copy(alpha = 0.72f),
-                        0.48f to colorA.copy(alpha = 0.32f),
+                        0.0f to colorC.copy(alpha = if (isLight) 0.62f else 0.72f),
+                        0.48f to colorA.copy(alpha = if (isLight) 0.30f else 0.32f),
                         1.0f to Color.Transparent,
                         center = c3,
                         radius = r3
                     ),
                     radius = r3,
                     center = c3,
-                    blendMode = BlendMode.Screen
+                    blendMode = orbBlend
                 )
             }
 
@@ -3682,7 +3831,8 @@ class MainActivity : ComponentActivity() {
         userName: String,
         isAuroraActive: Boolean = true,
         isAuroraPaused: Boolean = false,
-        onAccountClick: () -> Unit
+        onAccountClick: () -> Unit,
+        onAccountIconBoundsChanged: (Rect) -> Unit = {}
     ) {
         var isLoading by remember { mutableStateOf(!isHomeFeedLoaded) }
         val shimmerBrush = rememberShimmerBrush()
@@ -3812,13 +3962,27 @@ class MainActivity : ComponentActivity() {
                                 onClick = onAccountClick,
                                 modifier = Modifier
                                     .size(44.dp)
+                                    .onGloballyPositioned { coords ->
+                                        onAccountIconBoundsChanged(coords.boundsInRoot())
+                                    }
+                                    .then(
+                                        if (MeloTheme.isLight) Modifier.shadow(
+                                            elevation = 8.dp,
+                                            shape = CircleShape,
+                                            ambientColor = Color.Black.copy(alpha = 0.12f),
+                                            spotColor = Color.Black.copy(alpha = 0.12f)
+                                        ) else Modifier
+                                    )
                                     .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .background(
+                                        if (MeloTheme.isLight) Color(0xE6FFFFFF)
+                                        else Color.White.copy(alpha = 0.12f)
+                                    )
                             ) {
                                 Icon(
                                     Icons.Rounded.AccountCircle,
                                     contentDescription = "Account",
-                                    tint = Color(0xFFFFD54F),
+                                    tint = if (MeloTheme.isLight) Color(0xFFE6A800) else Color(0xFFFFD54F),
                                     modifier = Modifier.size(28.dp)
                                 )
                             }
@@ -3918,8 +4082,19 @@ class MainActivity : ComponentActivity() {
                                                         Modifier
                                                             .weight(1f)
                                                             .height(56.dp)
+                                                            .then(
+                                                                if (MeloTheme.isLight) Modifier.shadow(
+                                                                    elevation = 6.dp,
+                                                                    shape = RoundedCornerShape(12.dp),
+                                                                    ambientColor = Color.Black.copy(alpha = 0.08f),
+                                                                    spotColor = Color.Black.copy(alpha = 0.08f)
+                                                                ) else Modifier
+                                                            )
                                                             .clip(RoundedCornerShape(12.dp))
-                                                            .background(Color(0x24FFFFFF))
+                                                            .background(
+                                                                if (MeloTheme.isLight) Color(0xE6FFFFFF)
+                                                                else Color(0x24FFFFFF)
+                                                            )
                                                             .combinedClickable(
                                                                 onClick = {
                                                                     onPlay(
@@ -4036,7 +4211,7 @@ class MainActivity : ComponentActivity() {
                                                         Text(
                                                             mix.tag,
                                                             fontSize = 9.sp,
-                                                            color = TextPure,
+                                                            color = Color.White,
                                                             fontWeight = FontWeight.Black,
                                                             letterSpacing = 1.sp
                                                         )
@@ -4044,7 +4219,7 @@ class MainActivity : ComponentActivity() {
                                                     Icon(
                                                         Icons.Rounded.PlayCircleFilled,
                                                         contentDescription = null,
-                                                        tint = TextPure,
+                                                        tint = Color.White,
                                                         modifier = Modifier.size(26.dp)
                                                     )
                                                 }
@@ -4052,7 +4227,7 @@ class MainActivity : ComponentActivity() {
                                                     Text(
                                                         mix.title,
                                                         fontSize = 18.sp,
-                                                        color = TextPure,
+                                                        color = Color.White,
                                                         fontWeight = FontWeight.Black,
                                                         lineHeight = 22.sp
                                                     )
@@ -4082,7 +4257,7 @@ class MainActivity : ComponentActivity() {
                                                     listOf(
                                                         Color(0xFFD4AF37).copy(alpha = 0.35f),
                                                         Color(0xFF8C6D23).copy(alpha = 0.15f),
-                                                        Color(0xFF030304)
+                                                        VoidBlack
                                                     )
                                                 )
                                             )
@@ -4099,7 +4274,7 @@ class MainActivity : ComponentActivity() {
                                                         "BECAUSE YOU LISTENED TO",
                                                         fontSize = 10.sp,
                                                         letterSpacing = 2.sp,
-                                                        color = Color(0xFFFFD700),
+                                                        color = if (MeloTheme.isLight) Color(0xFF9C7200) else Color(0xFFFFD700),
                                                         fontWeight = FontWeight.Bold
                                                     )
                                                     Text(
@@ -4717,10 +4892,10 @@ class MainActivity : ComponentActivity() {
                     .height(460.dp)
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color(0xFF282042),
-                            0.28f to Color(0xFF1A162D),
-                            0.58f to Color(0xFF0E0C18),
-                            0.84f to Color(0xFF050508),
+                            0.0f to if (MeloTheme.isLight) Color(0xFF7B5CFF).copy(alpha = 0.52f) else Color(0xFF282042),
+                            0.28f to if (MeloTheme.isLight) Color(0xFF7B5CFF).copy(alpha = 0.32f) else Color(0xFF1A162D),
+                            0.58f to if (MeloTheme.isLight) Color(0xFF4FC3F7).copy(alpha = 0.20f) else Color(0xFF0E0C18),
+                            0.84f to if (MeloTheme.isLight) Color(0xFF4FC3F7).copy(alpha = 0.07f) else Color(0xFF050508),
                             1.0f to VoidBlack
                         )
                     )
@@ -4732,8 +4907,8 @@ class MainActivity : ComponentActivity() {
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
-                                Color(0x2F7B5CFF),
-                                Color(0x164FC3F7),
+                                if (MeloTheme.isLight) Color(0x757B5CFF) else Color(0x2F7B5CFF),
+                                if (MeloTheme.isLight) Color(0x4D4FC3F7) else Color(0x164FC3F7),
                                 Color.Transparent
                             ),
                             center = Offset(500f, 0f),
@@ -4789,7 +4964,7 @@ class MainActivity : ComponentActivity() {
                         .padding(horizontal = 22.dp)
                         .height(52.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF121217))
+                        .background(MeloTheme.colors.cardSurface)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -4882,7 +5057,7 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
+                                .background(MeloTheme.colors.glassSurface)
                                 .clickable {
                                     query = ""
                                     results = emptyList()
@@ -4916,8 +5091,16 @@ class MainActivity : ComponentActivity() {
                         val active = query.equals(tag, ignoreCase = true)
                         Box(
                             Modifier
+                                .then(
+                                    if (MeloTheme.isLight && !active) Modifier.shadow(
+                                        elevation = 4.dp,
+                                        shape = RoundedCornerShape(12.dp),
+                                        ambientColor = Color.Black.copy(alpha = 0.06f),
+                                        spotColor = Color.Black.copy(alpha = 0.06f)
+                                    ) else Modifier
+                                )
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) Color(0xFFFFCD01) else Color(0xFF14141A))
+                                .background(if (active) Color(0xFFFFCD01) else MeloTheme.colors.cardSurface)
                                 .clickable {
                                     query = if (active) "" else tag
                                     if (!active) saveSearchQuery(tag)
@@ -4929,7 +5112,7 @@ class MainActivity : ComponentActivity() {
                                 text = tag,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (active) VoidBlack else TextPure
+                                color = if (active) Color(0xFF0B0B10) else TextPure
                             )
                         }
                     }
@@ -4985,7 +5168,7 @@ class MainActivity : ComponentActivity() {
                                             Row(
                                                 Modifier
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(Color(0xFF121217))
+                                                    .background(MeloTheme.colors.cardSurface)
                                                     .clickable {
                                                         query = recent
                                                         focusManager.clearFocus()
@@ -5113,7 +5296,7 @@ class MainActivity : ComponentActivity() {
                                             .fillMaxWidth()
                                             .padding(vertical = 4.dp)
                                             .clip(RoundedCornerShape(16.dp))
-                                            .background(Color(0xFF111116))
+                                            .background(MeloTheme.colors.cardSurface)
                                             .combinedClickable(
                                                 onClick = { onPlaySongTap(song) },
                                                 onLongClick = { onSongOptions(song) }
@@ -5191,7 +5374,7 @@ class MainActivity : ComponentActivity() {
                                         Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(16.dp))
-                                            .background(Color(0xFF121217))
+                                            .background(MeloTheme.colors.cardSurface)
                                             .padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -5257,10 +5440,13 @@ class MainActivity : ComponentActivity() {
                                             .background(
                                                 if (isBestMatch) {
                                                     Brush.horizontalGradient(
-                                                        listOf(Color(0xFF1F1A0C), Color(0xFF121217))
+                                                        listOf(
+                                                            if (MeloTheme.isLight) Color(0xFFFFD54F).copy(alpha = 0.22f) else Color(0xFF1F1A0C),
+                                                            MeloTheme.colors.cardSurface
+                                                        )
                                                     )
                                                 } else {
-                                                    SolidColor(Color(0xFF121217))
+                                                    SolidColor(MeloTheme.colors.cardSurface)
                                                 }
                                             )
                                             .combinedClickable(
@@ -5344,7 +5530,7 @@ class MainActivity : ComponentActivity() {
                                                 .fillMaxWidth()
                                                 .padding(top = 6.dp)
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .background(Color(0xFF171720))
+                                                .background(MeloTheme.colors.cardSurfaceElevated)
                                                 .clickable(enabled = !isLoadingMore) {
                                                     isLoadingMore = true
                                                     val nextPage = currentSearchPage + 1
@@ -5388,11 +5574,42 @@ class MainActivity : ComponentActivity() {
         item: ExploreCategoryItem,
         onClick: () -> Unit
     ) {
+        val isLight = MeloTheme.isLight
+        val tileColors = remember(item.colors, isLight) {
+            if (!isLight) {
+                item.colors
+            } else {
+                item.colors.mapIndexed { idx, c ->
+                    val hsv = FloatArray(3)
+                    android.graphics.Color.colorToHSV(
+                        android.graphics.Color.rgb(
+                            (c.red * 255).toInt(),
+                            (c.green * 255).toInt(),
+                            (c.blue * 255).toInt()
+                        ),
+                        hsv
+                    )
+                    // Lift dark bottom stops into luminous, vibrant jewel tones for Light Mode
+                    hsv[1] = hsv[1].coerceIn(0.45f, 0.88f)
+                    hsv[2] = if (idx == 0) hsv[2].coerceIn(0.62f, 0.86f) else hsv[2].coerceIn(0.48f, 0.72f)
+                    Color(android.graphics.Color.HSVToColor(hsv))
+                }
+            }
+        }
+        val glowColor = tileColors.firstOrNull() ?: Color(0xFF7B5CFF)
         Box(
             modifier = modifier
                 .height(104.dp)
+                .then(
+                    if (isLight) Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = RoundedCornerShape(18.dp),
+                        ambientColor = glowColor.copy(alpha = 0.34f),
+                        spotColor = glowColor.copy(alpha = 0.38f)
+                    ) else Modifier
+                )
                 .clip(RoundedCornerShape(18.dp))
-                .background(Brush.linearGradient(item.colors))
+                .background(Brush.linearGradient(tileColors))
                 .clickable { onClick() }
         ) {
             Canvas(Modifier.fillMaxSize()) {
@@ -5467,7 +5684,7 @@ class MainActivity : ComponentActivity() {
                 Text(
                     text = item.title,
                     fontSize = 16.sp,
-                    color = TextPure,
+                    color = Color.White,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -5500,27 +5717,29 @@ class MainActivity : ComponentActivity() {
             else playlists.filter { it.name.contains(filterQuery.trim(), ignoreCase = true) }
         }
 
-        Box(Modifier.fillMaxSize()) {
+        val voidBgColor = VoidBlack
+        val isLight = MeloTheme.isLight
+        Box(Modifier.fillMaxSize().background(voidBgColor)) {
             // Subtle Golden-Amber & Violet Sanctuary Atmosphere
             Canvas(Modifier.fillMaxWidth().height(420.dp)) {
                 drawRect(
                     brush = Brush.verticalGradient(
-                        0.0f to Color(0xFF1F170B),
-                        0.50f to Color(0xFF0C0A10),
-                        1.0f to VoidBlack
+                        0.0f to if (isLight) Color(0xFFFFC107).copy(alpha = 0.42f) else Color(0xFF1F170B),
+                        0.46f to if (isLight) Color(0xFF9B51E0).copy(alpha = 0.22f) else Color(0xFF0C0A10),
+                        1.0f to voidBgColor
                     )
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to Color(0xFFFFD54F).copy(alpha = 0.18f),
-                        0.55f to Color(0xFF9B51E0).copy(alpha = 0.06f),
+                        0.0f to Color(0xFFFFD54F).copy(alpha = if (isLight) 0.62f else 0.18f),
+                        0.55f to Color(0xFF9B51E0).copy(alpha = if (isLight) 0.28f else 0.06f),
                         1.0f to Color.Transparent,
                         center = Offset(size.width * 0.85f, size.height * 0.18f),
                         radius = size.width * 0.75f
                     ),
                     center = Offset(size.width * 0.85f, size.height * 0.18f),
                     radius = size.width * 0.75f,
-                    blendMode = BlendMode.Screen
+                    blendMode = if (isLight) BlendMode.SrcOver else BlendMode.Screen
                 )
             }
 
@@ -5565,8 +5784,16 @@ class MainActivity : ComponentActivity() {
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (isLight) Modifier.shadow(
+                                    elevation = 10.dp,
+                                    shape = RoundedCornerShape(20.dp),
+                                    ambientColor = Color.Black.copy(alpha = 0.07f),
+                                    spotColor = Color.Black.copy(alpha = 0.07f)
+                                ) else Modifier
+                            )
                             .clip(RoundedCornerShape(20.dp))
-                            .background(Color(0x14FFFFFF))
+                            .background(if (isLight) Color(0xE8FFFFFF) else Color(0x14FFFFFF))
                             .padding(vertical = 14.dp, horizontal = 18.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
@@ -5650,8 +5877,20 @@ class MainActivity : ComponentActivity() {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .then(
+                                    if (isLight) Modifier.shadow(
+                                        elevation = 8.dp,
+                                        shape = RoundedCornerShape(22.dp),
+                                        ambientColor = Color(0xFFFFCD01).copy(alpha = 0.25f),
+                                        spotColor = Color(0xFFFFCD01).copy(alpha = 0.25f)
+                                    ) else Modifier
+                                )
                                 .clip(RoundedCornerShape(22.dp))
-                                .background(Color(0xFF191610))
+                                .background(
+                                    if (isLight) Brush.horizontalGradient(
+                                        listOf(Color(0xFFFFF5CC), Color(0xFFFFFFFF))
+                                    ) else SolidColor(Color(0xFF191610))
+                                )
                                 .clickable { onOpenLocalAudio() }
                                 .padding(horizontal = 18.dp, vertical = 16.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -5811,7 +6050,7 @@ class MainActivity : ComponentActivity() {
                                     ) {
                                         Text(
                                             "Create Playlist",
-                                            color = VoidBlack,
+                                            color = Color(0xFF0B0B10),
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp
                                         )
@@ -5825,7 +6064,7 @@ class MainActivity : ComponentActivity() {
                                     ) {
                                         Text(
                                             "Import Spotify",
-                                            color = Color(0xFF00E5FF),
+                                            color = if (isLight) Color(0xFF00838F) else Color(0xFF00E5FF),
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp
                                         )
@@ -5894,11 +6133,24 @@ class MainActivity : ComponentActivity() {
         onClick: () -> Unit,
         onQuickPlay: () -> Unit
     ) {
+        val isLight = MeloTheme.isLight
         Box(
             Modifier
                 .fillMaxWidth()
+                .then(
+                    if (isLight) Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = RoundedCornerShape(22.dp),
+                        ambientColor = Color(0xFFFF4081).copy(alpha = 0.22f),
+                        spotColor = Color(0xFFFF4081).copy(alpha = 0.22f)
+                    ) else Modifier
+                )
                 .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF1A1118))
+                .background(
+                    if (isLight) Brush.horizontalGradient(
+                        listOf(Color(0xFFFFE3EE), Color(0xFFFFF4F8))
+                    ) else SolidColor(Color(0xFF1A1118))
+                )
                 .clickable { onClick() }
                 .padding(horizontal = 18.dp, vertical = 18.dp)
         ) {
@@ -5926,7 +6178,7 @@ class MainActivity : ComponentActivity() {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = TextPure,
+                            tint = Color.White,
                             modifier = Modifier.size(26.dp)
                         )
                     }
@@ -5968,14 +6220,14 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(TextPure)
+                                .background(if (isLight) Color(0xFFFF4081) else TextPure)
                                 .clickable { onQuickPlay() },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 Icons.Rounded.PlayArrow,
                                 contentDescription = "Play Liked",
-                                tint = VoidBlack,
+                                tint = if (isLight) Color.White else VoidBlack,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -5985,7 +6237,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.06f)),
+                            .background(MeloTheme.colors.glassSurface),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -6012,11 +6264,27 @@ class MainActivity : ComponentActivity() {
         onClick: () -> Unit,
         onQuickPlay: () -> Unit
     ) {
+        val isLight = MeloTheme.isLight
+        val cardBrush = if (isLight) {
+            Brush.verticalGradient(
+                listOf(accentColor.copy(alpha = 0.22f), Color(0xFFFFFFFF))
+            )
+        } else {
+            SolidColor(gradientColors.firstOrNull() ?: DeepSurface)
+        }
         Box(
             modifier = modifier
                 .height(132.dp)
+                .then(
+                    if (isLight) Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = RoundedCornerShape(22.dp),
+                        ambientColor = accentColor.copy(alpha = 0.28f),
+                        spotColor = accentColor.copy(alpha = 0.28f)
+                    ) else Modifier
+                )
                 .clip(RoundedCornerShape(22.dp))
-                .background(gradientColors.firstOrNull() ?: DeepSurface)
+                .background(cardBrush)
                 .clickable { onClick() }
                 .padding(16.dp)
         ) {
@@ -6039,7 +6307,11 @@ class MainActivity : ComponentActivity() {
                         Icon(
                             icon,
                             contentDescription = null,
-                            tint = accentColor,
+                            tint = if (isLight) accentColor.copy(
+                                red = (accentColor.red * 0.72f).coerceIn(0f, 1f),
+                                green = (accentColor.green * 0.72f).coerceIn(0f, 1f),
+                                blue = (accentColor.blue * 0.72f).coerceIn(0f, 1f)
+                            ) else accentColor,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -6055,7 +6327,7 @@ class MainActivity : ComponentActivity() {
                             Icon(
                                 Icons.Rounded.PlayArrow,
                                 contentDescription = "Quick Play",
-                                tint = VoidBlack,
+                                tint = Color(0xFF0B0B10),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -6073,7 +6345,7 @@ class MainActivity : ComponentActivity() {
                     Text(
                         subtitle,
                         fontSize = 11.5.sp,
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = if (isLight) TextMuted else Color.White.copy(alpha = 0.72f),
                         maxLines = 1
                     )
                 }
@@ -6162,7 +6434,7 @@ class MainActivity : ComponentActivity() {
                     Text(
                         playlist.name,
                         fontSize = 15.sp,
-                        color = TextPure,
+                        color = Color.White,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -6236,12 +6508,12 @@ class MainActivity : ComponentActivity() {
             "%.1f MB".format(bytes.toFloat() / 1048576f)
         }
 
-        val bgVoid = Color(0xFF070709)
-        val cardSurface = Color(0xFF111116)
-        val cardBorder = Color(0xFF202029)
+        val bgVoid = MeloTheme.colors.voidBg
+        val cardSurface = MeloTheme.colors.cardSurface
+        val cardBorder = MeloTheme.colors.border
         val meloGold = Color(0xFFFFCD01)
-        val pureWhite = Color(0xFFF7F7FA)
-        val mutedText = Color(0xFF8E8E98)
+        val pureWhite = MeloTheme.colors.textPure
+        val mutedText = MeloTheme.colors.textMuted
 
         val displayName = userProfileName?.takeIf { it.isNotBlank() }
             ?: supabaseSync.currentUserEmail?.substringBefore("@")
@@ -6295,7 +6567,7 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.06f))
+                                .background(MeloTheme.colors.glassSurface)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.ArrowBack,
@@ -6320,7 +6592,7 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.06f))
+                                .background(MeloTheme.colors.glassSurface)
                         ) {
                             Icon(
                                 Icons.Rounded.Edit,
@@ -6797,7 +7069,7 @@ class MainActivity : ComponentActivity() {
                             colors = ButtonDefaults.buttonColors(containerColor = MeloAccent),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text("Log Out", color = pureWhite, fontWeight = FontWeight.Bold)
+                            Text("Log Out", color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     },
                     dismissButton = {
@@ -6913,7 +7185,7 @@ class MainActivity : ComponentActivity() {
                     checkedThumbColor = VoidBlack,
                     checkedTrackColor = Color(0xFFFFCD01),
                     uncheckedThumbColor = TextMuted,
-                    uncheckedTrackColor = Color(0xFF23232C)
+                    uncheckedTrackColor = MeloTheme.colors.cardSurfaceElevated
                 )
             )
         }
@@ -6948,13 +7220,13 @@ class MainActivity : ComponentActivity() {
         var inlineLogoSlotPos by remember { mutableStateOf(Offset.Zero) }
         var topRightLogoSlotPos by remember { mutableStateOf(Offset.Zero) }
 
-        val bgVoid = Color(0xFF070709)
-        val fieldSurface = Color(0xFF111115)
-        val fieldBorder = Color(0xFF24242C)
+        val bgVoid = MeloTheme.colors.voidBg
+        val fieldSurface = MeloTheme.colors.cardSurface
+        val fieldBorder = MeloTheme.colors.border
         val meloGold = Color(0xFFFFCD01)
         val darkInk = Color(0xFF0B0B0E)
-        val mutedText = Color(0xFF8E8E98)
-        val pureWhite = Color(0xFFF7F7FA)
+        val mutedText = MeloTheme.colors.textMuted
+        val pureWhite = MeloTheme.colors.textPure
 
         fun submitForm() {
             focusManager.clearFocus()
@@ -7079,7 +7351,7 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.06f))
+                                .background(MeloTheme.colors.glassSurface)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.ArrowBack,
@@ -7163,7 +7435,7 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .height(50.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF16161C))
+                            .background(MeloTheme.colors.cardSurfaceElevated)
                             .clickable {
                                 runCatching {
                                     val oauthUrl = supabaseSync.getGoogleOAuthUrl()
@@ -7762,7 +8034,7 @@ class MainActivity : ComponentActivity() {
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD54F)),
                 shape = RoundedCornerShape(16.dp)
             ) {
-                Text("DONE", color = VoidBlack, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                Text("DONE", color = Color(0xFF0B0B10), fontWeight = FontWeight.Black, letterSpacing = 1.sp)
             }
         }
     }
@@ -7780,7 +8052,8 @@ class MainActivity : ComponentActivity() {
         repo: JioSaavnRepository
     ) {
         val context = LocalContext.current
-        var dominantColor by remember { mutableStateOf(DeepSurface) }
+        val initialDominant = DeepSurface
+        var dominantColor by remember { mutableStateOf(initialDominant) }
         val smoothDominant by animateColorAsState(dominantColor, tween(600), label = "pl_color")
 
         var showMenu by remember { mutableStateOf(false) }
@@ -8511,8 +8784,8 @@ class MainActivity : ComponentActivity() {
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            bgColorTop,
-                            bgColorTop.copy(alpha = 0.55f),
+                            if (MeloTheme.isLight) accentColor.copy(alpha = 0.24f) else bgColorTop,
+                            if (MeloTheme.isLight) accentColor.copy(alpha = 0.10f) else bgColorTop.copy(alpha = 0.55f),
                             VoidBlack
                         )
                     )
@@ -8531,7 +8804,7 @@ class MainActivity : ComponentActivity() {
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier.size(40.dp).clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.15f))
+                            .background(if (MeloTheme.isLight) Color(0xCCFFFFFF) else Color.White.copy(alpha = 0.15f))
                     ) {
                         Icon(
                             Icons.AutoMirrored.Rounded.ArrowBack,
@@ -8551,7 +8824,7 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "${songs.size} tracks available",
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = TextMuted,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(start = 52.dp)
                 )
@@ -8570,7 +8843,7 @@ class MainActivity : ComponentActivity() {
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(18.dp))
-                                    .background(bgColorTop.copy(alpha = 0.35f))
+                                    .background(if (MeloTheme.isLight) Color(0xE8FFFFFF) else bgColorTop.copy(alpha = 0.35f))
                                     .clickable { onPlay(song, songs) }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -8593,7 +8866,7 @@ class MainActivity : ComponentActivity() {
                                     Text(
                                         text = song.artist,
                                         fontSize = 12.sp,
-                                        color = Color.White.copy(alpha = 0.75f),
+                                        color = TextMuted,
                                         maxLines = 1,
                                         modifier = Modifier.combinedClickable(
                                             onClick = { onPlay(song, songs) },
@@ -8637,8 +8910,8 @@ class MainActivity : ComponentActivity() {
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            emeraldTop,
-                            emeraldTop.copy(alpha = 0.55f),
+                            if (MeloTheme.isLight) emeraldAccent.copy(alpha = 0.24f) else emeraldTop,
+                            if (MeloTheme.isLight) emeraldAccent.copy(alpha = 0.10f) else emeraldTop.copy(alpha = 0.55f),
                             VoidBlack
                         )
                     )
@@ -8657,7 +8930,7 @@ class MainActivity : ComponentActivity() {
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier.size(40.dp).clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.15f))
+                            .background(if (MeloTheme.isLight) Color(0xCCFFFFFF) else Color.White.copy(alpha = 0.15f))
                     ) {
                         Icon(
                             Icons.AutoMirrored.Rounded.ArrowBack,
@@ -8677,7 +8950,7 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "${songs.size} offline tracks stored in sanctuary",
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = TextMuted,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(start = 52.dp)
                 )
@@ -8696,7 +8969,7 @@ class MainActivity : ComponentActivity() {
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(18.dp))
-                                    .background(emeraldTop.copy(alpha = 0.35f))
+                                    .background(if (MeloTheme.isLight) Color(0xE8FFFFFF) else emeraldTop.copy(alpha = 0.35f))
                                     .clickable { onPlay(song, songs) }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -8719,7 +8992,7 @@ class MainActivity : ComponentActivity() {
                                     Text(
                                         song.artist,
                                         fontSize = 12.sp,
-                                        color = Color.White.copy(alpha = 0.75f),
+                                        color = TextMuted,
                                         maxLines = 1
                                     )
                                 }
@@ -8869,9 +9142,10 @@ class MainActivity : ComponentActivity() {
                 label = "offsetY1"
             )
 
+            val isLightPlayer = MeloTheme.isLight
             // Ambient blobs bloom wider & deeper when entering Lyrics mode
             val auraScale = lerp(1.0f, 1.28f, lyricsTransitionProgress)
-            val auraAlpha = lerp(0.85f, 0.94f, lyricsTransitionProgress)
+            val auraAlpha = if (isLightPlayer) lerp(0.84f, 0.92f, lyricsTransitionProgress) else lerp(0.85f, 0.94f, lyricsTransitionProgress)
 
             val effectivePrimaryOrb = if (hasNoCoverArt) Color(0xFF7B4DFF) else artworkColor
             val effectiveSecondaryOrb = if (hasNoCoverArt) Color(0xFFFFC107) else secondaryColor
@@ -8928,9 +9202,9 @@ class MainActivity : ComponentActivity() {
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
                         listOf(
-                            VoidBlack.copy(alpha = lerp(0.0f, 0.22f, lyricsTransitionProgress)),
-                            VoidBlack.copy(alpha = lerp(0.20f, 0.42f, lyricsTransitionProgress)),
-                            VoidBlack.copy(alpha = 0.74f)
+                            VoidBlack.copy(alpha = lerp(0.0f, if (isLightPlayer) 0.10f else 0.22f, lyricsTransitionProgress)),
+                            VoidBlack.copy(alpha = lerp(if (isLightPlayer) 0.12f else 0.20f, if (isLightPlayer) 0.24f else 0.42f, lyricsTransitionProgress)),
+                            VoidBlack.copy(alpha = if (isLightPlayer) 0.50f else 0.74f)
                         )
                     )
                 )
@@ -8970,7 +9244,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(50))
-                                    .background(Color.White.copy(alpha = 0.10f))
+                                    .background(MeloTheme.colors.glassSurface)
                                     .clickable(enabled = lyricsTransitionProgress > 0.5f) {
                                         activeTab = "Player"
                                     }
@@ -9561,7 +9835,7 @@ class MainActivity : ComponentActivity() {
                 }
                 ModalBottomSheet(
                     onDismissRequest = { showArtistsPopup = false },
-                    containerColor = Color(0xFF121218)
+                    containerColor = MeloTheme.colors.sheetBg
                 ) {
                     Column(
                         modifier = Modifier
@@ -9597,7 +9871,7 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier
                                             .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFF1E1E28)),
+                                            .background(MeloTheme.colors.cardSurfaceElevated),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (photoUrl.isNotBlank()) {
@@ -9840,8 +10114,8 @@ class MainActivity : ComponentActivity() {
                             Brush.verticalGradient(
                                 listOf(
                                     Color.Transparent,
-                                    VoidBlack.copy(alpha = 0.4f),
-                                    VoidBlack.copy(alpha = 0.85f)
+                                    VoidBlack.copy(alpha = if (MeloTheme.isLight) 0.24f else 0.4f),
+                                    VoidBlack.copy(alpha = if (MeloTheme.isLight) 0.62f else 0.85f)
                                 )
                             )
                         )
@@ -9887,7 +10161,7 @@ class MainActivity : ComponentActivity() {
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(
                                     Brush.horizontalGradient(
-                                        listOf(artworkColor.copy(alpha = 0.30f), Color(0x28FFFFFF))
+                                        listOf(artworkColor.copy(alpha = 0.30f), MeloTheme.colors.glassSurface)
                                     )
                                 )
                                 .padding(14.dp),
@@ -9911,7 +10185,7 @@ class MainActivity : ComponentActivity() {
                                 Text(
                                     song.artist,
                                     fontSize = 13.sp,
-                                    color = Color(0xEEFFFFFF),
+                                    color = TextPure.copy(alpha = 0.80f),
                                     maxLines = 1
                                 )
                             }
@@ -10033,7 +10307,7 @@ class MainActivity : ComponentActivity() {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.08f))
+                            .background(MeloTheme.colors.glassSurface)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -10146,8 +10420,8 @@ class MainActivity : ComponentActivity() {
                     if (!isGeneratingCard) selectedLyricIndexForShare = null
                 },
                 sheetState = shareSheetState,
-                containerColor = Color(0xFF0B0B10),
-                scrimColor = Color.Black.copy(alpha = 0.72f)
+                containerColor = MeloTheme.colors.sheetBg,
+                scrimColor = MeloTheme.colors.scrim
             ) {
                 Column(
                     modifier = Modifier
@@ -10173,7 +10447,7 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier
                                 .size(32.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
+                                .background(MeloTheme.colors.glassSurface)
                         ) {
                             Icon(
                                 Icons.Rounded.Close,
@@ -10288,14 +10562,14 @@ class MainActivity : ComponentActivity() {
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             if (isChosen) Color(0xFFFFCD01)
-                                            else Color.White.copy(alpha = 0.07f)
+                                            else MeloTheme.colors.glassSurface
                                         )
                                         .clickable { extraLinesCount = count }
                                         .padding(horizontal = 16.dp, vertical = 8.dp)
                                 ) {
                                     Text(
                                         text = label,
-                                        color = if (isChosen) VoidBlack else TextPure,
+                                        color = if (isChosen) Color(0xFF0B0B10) else TextPure,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -10331,7 +10605,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         if (isGeneratingCard) {
                             CircularProgressIndicator(
-                                color = VoidBlack,
+                                color = Color(0xFF0B0B10),
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -10339,7 +10613,7 @@ class MainActivity : ComponentActivity() {
                             Icon(
                                 Icons.Rounded.Share,
                                 contentDescription = null,
-                                tint = VoidBlack,
+                                tint = Color(0xFF0B0B10),
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(10.dp))
@@ -10729,7 +11003,7 @@ class MainActivity : ComponentActivity() {
                         .alpha(cardAlpha)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xCC0D0D12))
+                        .background(if (MeloTheme.isLight) Color(0xD9FFFFFF) else Color(0xCC0D0D12))
                         .background(adaptiveBrush)
                         .clickable { onSongClick() }
                         .pointerInput(song.id) {
@@ -10794,7 +11068,7 @@ class MainActivity : ComponentActivity() {
                         Text(
                             song.artist,
                             fontSize = 12.sp,
-                            color = if (isImmediateNext) Color(0xEEFFFFFF) else TextMuted,
+                            color = if (isImmediateNext) TextPure.copy(alpha = 0.85f) else TextMuted,
                             maxLines = 1
                         )
                     }
@@ -10847,7 +11121,7 @@ class MainActivity : ComponentActivity() {
                 label = "c_offsetX"
             )
 
-            Box(Modifier.fillMaxSize().alpha(0.75f)) {
+            Box(Modifier.fillMaxSize().alpha(if (MeloTheme.isLight) 0.84f else 0.75f)) {
                 Canvas(Modifier.fillMaxSize()) {
                     val c1 = Offset(size.width * 0.25f + offsetX1, size.height * 0.5f)
                     val r1 = size.height * 0.95f
@@ -11009,18 +11283,18 @@ class MainActivity : ComponentActivity() {
                 .shadow(
                     elevation = 28.dp,
                     shape = RoundedCornerShape(35.dp),
-                    ambientColor = artworkColor.copy(alpha = 0.55f),
-                    spotColor = artworkColor.copy(alpha = 0.65f)
+                    ambientColor = artworkColor.copy(alpha = if (MeloTheme.isLight) 0.72f else 0.55f),
+                    spotColor = artworkColor.copy(alpha = if (MeloTheme.isLight) 0.80f else 0.65f)
                 )
                 .clip(RoundedCornerShape(35.dp))
-                // 1. Opaque Obsidian Base so background text never bleeds through
-                .background(Color(0xF808080C))
+                // 1. Opaque base so background text never bleeds through
+                .background(MeloTheme.colors.miniPlayerBg)
                 // 2. Bright Vivid Artwork Ambient Spotlight
                 .background(
                     Brush.horizontalGradient(
-                        0.0f to artworkColor.copy(alpha = 0.62f),
-                        0.48f to secondaryColor.copy(alpha = 0.32f),
-                        1.0f to artworkColor.copy(alpha = 0.12f)
+                        0.0f to artworkColor.copy(alpha = if (MeloTheme.isLight) 0.60f else 0.62f),
+                        0.48f to secondaryColor.copy(alpha = if (MeloTheme.isLight) 0.38f else 0.32f),
+                        1.0f to artworkColor.copy(alpha = if (MeloTheme.isLight) 0.18f else 0.12f)
                     )
                 )
                 // 3. Specular Glass Rim Border
@@ -11195,7 +11469,7 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = song.artist,
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = TextMuted,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -11228,10 +11502,11 @@ class MainActivity : ComponentActivity() {
                         .clickable { onTogglePlay() },
                     contentAlignment = Alignment.Center
                 ) {
+                    val progressTrackColor = MeloTheme.colors.divider
                     Canvas(modifier = Modifier.fillMaxSize().padding(2.dp)) {
                         val p = progressProvider()
                         drawCircle(
-                            color = Color.White.copy(alpha = 0.14f),
+                            color = progressTrackColor,
                             style = Stroke(width = 2.4.dp.toPx())
                         )
                         drawArc(
@@ -11249,7 +11524,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f)),
+                            .background(MeloTheme.colors.glassSurface),
                         contentAlignment = Alignment.Center
                     ) {
                         if (isBuffering) {
@@ -11339,6 +11614,7 @@ class MainActivity : ComponentActivity() {
             return "%d:%02d".format(mins, secs)
         }
 
+        val thumbColor = TextPure
         Column(modifier = modifier) {
             Box(
                 Modifier
@@ -11377,6 +11653,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
             ) {
+                val inactiveTrackColor = MeloTheme.colors.divider
                 Canvas(Modifier.fillMaxSize()) {
                     val midY = size.height / 2f
                     val edgePad = 7.dp.toPx()
@@ -11389,7 +11666,7 @@ class MainActivity : ComponentActivity() {
 
                     // Inactive track line
                     drawLine(
-                        color = Color.White.copy(alpha = 0.24f),
+                        color = inactiveTrackColor,
                         start = Offset(activeX, midY),
                         end = Offset(endX, midY),
                         strokeWidth = trackStrokePx,
@@ -11445,7 +11722,7 @@ class MainActivity : ComponentActivity() {
 
                     // Scrubber thumb
                     drawCircle(
-                        color = TextPure,
+                        color = thumbColor,
                         radius = 7.dp.toPx() * thumbScale,
                         center = Offset(activeX, midY)
                     )
@@ -11490,7 +11767,7 @@ class MainActivity : ComponentActivity() {
                     spotColor = smoothActiveTint.copy(alpha = 0.55f)
                 )
                 .clip(RoundedCornerShape(32.dp))
-                .background(Color(0xFF0F0F16))
+                .background(MeloTheme.colors.navBg)
                 .padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically

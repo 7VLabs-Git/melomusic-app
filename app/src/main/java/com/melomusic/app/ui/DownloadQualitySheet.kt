@@ -29,13 +29,13 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.melomusic.app.data.Song
 
-private val DlSheetBg = Color(0xFF0E0E14)
-private val DlCardBg = Color(0xFF171720)
+private val DlSheetBg: Color @Composable get() = MeloTheme.colors.sheetBg
+private val DlCardBg: Color @Composable get() = MeloTheme.colors.cardSurfaceElevated
 private val DlGold = Color(0xFFFFCD01)
 private val DlCyan = Color(0xFF00E5FF)
 private val DlEmerald = Color(0xFF00E676)
-private val DlTextPure = Color(0xFFF7F8FA)
-private val DlTextMuted = Color(0x99FFFFFF)
+private val DlTextPure: Color @Composable get() = MeloTheme.colors.textPure
+private val DlTextMuted: Color @Composable get() = MeloTheme.colors.textMuted
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

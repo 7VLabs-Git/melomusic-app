@@ -44,13 +44,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.melomusic.app.R
 
-private val ChaiCardTop = Color(0xFF211815)
-private val ChaiCardBottom = Color(0xFF100E14)
-private val ChaiWarmCream = Color(0xFFFFE0B2)
+private val ChaiCardTop: Color @Composable get() = if (MeloTheme.isLight) Color(0xFFFFF8F2) else Color(0xFF211815)
+private val ChaiCardBottom: Color @Composable get() = if (MeloTheme.isLight) Color(0xFFFFFFFF) else Color(0xFF100E14)
+private val ChaiWarmCream: Color @Composable get() = if (MeloTheme.isLight) Color(0xFF4E2A12) else Color(0xFFFFE0B2)
 private val ChaiGold = Color(0xFFFFCD01)
 private val ChaiRose = Color(0xFFFF80AB)
-private val ChaiTextPure = Color(0xFFFDF8F5)
-private val ChaiTextMuted = Color(0xC4FFFFFF)
+private val ChaiTextPure: Color @Composable get() = if (MeloTheme.isLight) Color(0xFF1D1614) else Color(0xFFFDF8F5)
+private val ChaiTextMuted: Color @Composable get() = if (MeloTheme.isLight) Color(0xFF5A4E4A) else Color(0xC4FFFFFF)
 
 @Composable
 fun BuyMeAChaiDialog(
@@ -94,7 +94,7 @@ fun BuyMeAChaiDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.68f))
+                .background(MeloTheme.colors.scrim)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -156,7 +156,7 @@ fun BuyMeAChaiDialog(
                                 modifier = Modifier
                                     .size(32.dp)
                                     .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.10f))
+                                    .background(MeloTheme.colors.glassSurface)
                                     .clickable(onClick = onDismiss),
                                 contentAlignment = Alignment.Center
                             ) {

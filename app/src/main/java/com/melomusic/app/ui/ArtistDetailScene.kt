@@ -63,11 +63,11 @@ import com.melomusic.app.data.SimilarArtistItem
 import com.melomusic.app.data.Song
 import kotlinx.coroutines.launch
 
-private val ArtistVoid = Color(0xFF000000)
-private val ArtistCard = Color(0xFF13131A)
+private val ArtistVoid: Color @Composable get() = MeloTheme.colors.voidBg
+private val ArtistCard: Color @Composable get() = MeloTheme.colors.cardSurface
 private val ArtistGold = Color(0xFFFFCD01)
-private val ArtistPure = Color(0xFFFFFFFF)
-private val ArtistMuted = Color(0xFF9E9EB0)
+private val ArtistPure: Color @Composable get() = MeloTheme.colors.textPure
+private val ArtistMuted: Color @Composable get() = MeloTheme.colors.textMuted
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -154,7 +154,10 @@ fun ArtistDetailScene(
                                 .fillMaxSize()
                                 .background(
                                     Brush.verticalGradient(
-                                        listOf(Color(0xFF282042), ArtistVoid)
+                                        listOf(
+                                            if (MeloTheme.isLight) Color(0xFF7B5CFF).copy(alpha = 0.28f) else Color(0xFF282042),
+                                            ArtistVoid
+                                        )
                                     )
                                 )
                         )
@@ -186,7 +189,7 @@ fun ArtistDetailScene(
                         Icon(
                             imageVector = Icons.Rounded.ArrowBackIosNew,
                             contentDescription = "Back",
-                            tint = ArtistPure,
+                            tint = Color.White,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -200,7 +203,7 @@ fun ArtistDetailScene(
                     ) {
                         Text(
                             text = artistData.name,
-                            color = ArtistPure,
+                            color = if (MeloTheme.isLight && artistData.imageUrl.isBlank()) ArtistPure else Color.White,
                             fontSize = 32.sp,
                             fontWeight = FontWeight.ExtraBold,
                             fontFamily = FontFamily.Serif,
@@ -315,7 +318,7 @@ fun ArtistDetailScene(
                                             modifier = Modifier
                                                 .size(44.dp)
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(Color(0xFF1F1F28))
+                                                .background(MeloTheme.colors.cardSurfaceElevated)
                                         )
                                         Spacer(Modifier.width(10.dp))
                                         Column(Modifier.weight(1f)) {

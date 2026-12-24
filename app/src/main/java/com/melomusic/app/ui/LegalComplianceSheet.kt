@@ -37,8 +37,8 @@ import java.util.Date
 import java.util.Locale
 
 private val MeloGold = Color(0xFFFFCD01)
-private val MeloSurface = Color(0xFF0E0E15)
-private val MeloCard = Color(0xFF171722)
+private val MeloSurface: Color @Composable get() = MeloTheme.colors.sheetBg
+private val MeloCard: Color @Composable get() = MeloTheme.colors.cardSurfaceElevated
 
 object LegalCompliancePrefs {
     const val PREFS_NAME = "melo_legal_prefs"
@@ -103,7 +103,10 @@ fun LegalConsentDialog(
                 modifier = Modifier
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0xFF1A1628), MeloSurface)
+                            colors = listOf(
+                                if (MeloTheme.isLight) Color(0xFFEAE5FA) else Color(0xFF1A1628),
+                                MeloSurface
+                            )
                         )
                     )
                     .padding(24.dp)
@@ -135,7 +138,7 @@ fun LegalConsentDialog(
                         )
                         Text(
                             text = "Privacy & Terms",
-                            color = Color.White,
+                            color = MeloTheme.colors.textPure,
                             fontSize = 21.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -145,7 +148,7 @@ fun LegalConsentDialog(
                 Spacer(Modifier.height(14.dp))
                 Text(
                     text = "Your playlists, liked songs, and preferences stay on your device (with optional cloud sync if you sign in). Zero ad trackers, zero data selling, and zero AI training on your data.",
-                    color = Color(0xFFDADAE6),
+                    color = MeloTheme.colors.textMuted,
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp
                 )
@@ -167,7 +170,7 @@ fun LegalConsentDialog(
                         ) {
                             Icon(Icons.Rounded.PrivacyTip, null, tint = MeloGold, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Privacy Policy", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Privacy Policy", color = MeloTheme.colors.textPure, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Surface(
@@ -185,7 +188,7 @@ fun LegalConsentDialog(
                         ) {
                             Icon(Icons.Rounded.Gavel, null, tint = MeloGold, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Terms of Use", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Terms of Use", color = MeloTheme.colors.textPure, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -204,7 +207,7 @@ fun LegalConsentDialog(
                         modifier = Modifier
                             .size(22.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (checked) MeloGold else Color(0xFF282838)),
+                            .background(if (checked) MeloGold else MeloTheme.colors.cardSurfaceElevated),
                         contentAlignment = Alignment.Center
                     ) {
                         if (checked) {
@@ -219,7 +222,7 @@ fun LegalConsentDialog(
                     Spacer(Modifier.width(12.dp))
                     Text(
                         text = "I have read and agree to the Privacy Policy and Terms of Service.",
-                        color = Color.White,
+                        color = MeloTheme.colors.textPure,
                         fontSize = 13.sp,
                         lineHeight = 18.sp
                     )
@@ -239,8 +242,8 @@ fun LegalConsentDialog(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MeloGold,
                         contentColor = Color.Black,
-                        disabledContainerColor = Color(0xFF232330),
-                        disabledContentColor = Color(0xFF7D7D8E)
+                        disabledContainerColor = MeloTheme.colors.cardSurfaceElevated,
+                        disabledContentColor = MeloTheme.colors.textSubtle
                     )
                 ) {
                     Text("Continue to MeloMusic", fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -285,7 +288,7 @@ fun LegalDocumentDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(title, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text(title, color = MeloTheme.colors.textPure, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier
@@ -293,14 +296,14 @@ fun LegalDocumentDialog(
                             .clip(CircleShape)
                             .background(MeloCard)
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MeloTheme.colors.textPure, modifier = Modifier.size(18.dp))
                     }
                 }
                 Spacer(Modifier.height(14.dp))
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(
                         text = body.trim(),
-                        color = Color(0xFFE0E0E8),
+                        color = MeloTheme.colors.textMuted,
                         fontSize = 13.5.sp,
                         lineHeight = 20.sp
                     )
@@ -326,7 +329,7 @@ fun PrivacyAndDataModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MeloSurface,
-        contentColor = Color.White
+        contentColor = MeloTheme.colors.textPure
     ) {
         Column(
             modifier = Modifier
@@ -339,7 +342,7 @@ fun PrivacyAndDataModalSheet(
                 text = "Privacy, Terms & Data",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White
+                color = MeloTheme.colors.textPure
             )
             Spacer(Modifier.height(4.dp))
             Text(
@@ -402,11 +405,11 @@ fun PrivacyAndDataModalSheet(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             containerColor = MeloCard,
-            title = { Text("Delete all your data?", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text("Delete all your data?", color = MeloTheme.colors.textPure, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     "This will permanently clear your liked songs, playlists, listening history, and cached files from this device.",
-                    color = Color(0xFFE0E0E8)
+                    color = MeloTheme.colors.textMuted
                 )
             },
             confirmButton = {
@@ -422,7 +425,7 @@ fun PrivacyAndDataModalSheet(
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) {
-                    Text("Cancel", color = Color.White)
+                    Text("Cancel", color = MeloTheme.colors.textPure)
                 }
             }
         )
@@ -434,7 +437,7 @@ private fun LegalSheetActionRow(
     icon: ImageVector,
     iconTint: Color,
     title: String,
-    titleColor: Color = Color.White,
+    titleColor: Color = MeloTheme.colors.textPure,
     onClick: () -> Unit
 ) {
     Surface(

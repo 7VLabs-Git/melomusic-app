@@ -68,16 +68,16 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val UpdateBgVoid = Color(0xFF05060A)
-private val UpdateCardGlass = Color(0xCC13151F)
-private val UpdateCardElevated = Color(0xFF1A1D29)
+private val UpdateBgVoid: Color @Composable get() = MeloTheme.colors.voidBg
+private val UpdateCardGlass: Color @Composable get() = if (MeloTheme.isLight) Color(0xE6FFFFFF) else Color(0xCC13151F)
+private val UpdateCardElevated: Color @Composable get() = MeloTheme.colors.cardSurfaceElevated
 private val UpdateAccentBlue = Color(0xFF4FD2FF)
 private val UpdateAccentIndigo = Color(0xFF7B61FF)
 private val UpdateAccentEmerald = Color(0xFF34D399)
 private val UpdateAccentGold = Color(0xFFFFCD01)
 private val UpdateAccentRed = Color(0xFFFF5252)
-private val UpdateTextPure = Color(0xFFF8F9FC)
-private val UpdateTextMuted = Color(0xA6FFFFFF)
+private val UpdateTextPure: Color @Composable get() = MeloTheme.colors.textPure
+private val UpdateTextMuted: Color @Composable get() = MeloTheme.colors.textMuted
 
 @Composable
 fun SoftwareUpdateScene(
@@ -220,7 +220,7 @@ fun SoftwareUpdateScene(
                         modifier = Modifier
                             .size(42.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
+                            .background(MeloTheme.colors.glassSurface)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -242,7 +242,7 @@ fun SoftwareUpdateScene(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.08f))
+                        .background(MeloTheme.colors.glassSurface)
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
@@ -277,7 +277,7 @@ fun SoftwareUpdateScene(
                             ) {
                                 androidx.compose.material3.CircularProgressIndicator(
                                     color = UpdateAccentGold,
-                                    trackColor = Color.White.copy(alpha = 0.12f),
+                                    trackColor = MeloTheme.colors.divider,
                                     strokeWidth = 3.dp,
                                     modifier = Modifier.size(40.dp)
                                 )
@@ -364,8 +364,8 @@ fun SoftwareUpdateScene(
                                             .background(
                                                 Brush.linearGradient(
                                                     colors = listOf(
-                                                        Color(0xFF142B47),
-                                                        Color(0xFF181A33),
+                                                        if (MeloTheme.isLight) Color(0xFFDDEEFF) else Color(0xFF142B47),
+                                                        if (MeloTheme.isLight) Color(0xFFECE8FF) else Color(0xFF181A33),
                                                         UpdateCardGlass
                                                     )
                                                 )
@@ -399,7 +399,7 @@ fun SoftwareUpdateScene(
                                                         modifier = Modifier
                                                             .size(48.dp)
                                                             .clip(RoundedCornerShape(16.dp))
-                                                            .background(Color.White.copy(alpha = 0.08f)),
+                                                            .background(MeloTheme.colors.glassSurface),
                                                         contentAlignment = Alignment.Center
                                                     ) {
                                                         Icon(
@@ -524,7 +524,7 @@ fun SoftwareUpdateScene(
                                                                 LinearProgressIndicator(
                                                                     progress = { smoothProgress },
                                                                     color = UpdateAccentBlue,
-                                                                    trackColor = Color.White.copy(alpha = 0.12f),
+                                                                    trackColor = MeloTheme.colors.divider,
                                                                     modifier = Modifier
                                                                         .fillMaxWidth()
                                                                         .height(8.dp)
@@ -533,7 +533,7 @@ fun SoftwareUpdateScene(
                                                             } else {
                                                                 LinearProgressIndicator(
                                                                     color = UpdateAccentBlue,
-                                                                    trackColor = Color.White.copy(alpha = 0.12f),
+                                                                    trackColor = MeloTheme.colors.divider,
                                                                     modifier = Modifier
                                                                         .fillMaxWidth()
                                                                         .height(8.dp)
@@ -620,8 +620,8 @@ fun SoftwareUpdateScene(
                                             .background(
                                                 Brush.linearGradient(
                                                     colors = listOf(
-                                                        Color(0xFF0E2622),
-                                                        Color(0xFF121622),
+                                                        if (MeloTheme.isLight) Color(0xFFD9F5EA) else Color(0xFF0E2622),
+                                                        if (MeloTheme.isLight) Color(0xFFEBF5FA) else Color(0xFF121622),
                                                         UpdateCardGlass
                                                     )
                                                 )

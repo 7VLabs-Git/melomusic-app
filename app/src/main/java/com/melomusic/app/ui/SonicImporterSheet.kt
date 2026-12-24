@@ -39,14 +39,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-private val ImporterSheetBg = Color(0xFF0E0E14)
-private val ImporterCardBg = Color(0xFF171720)
-private val ImporterFieldBg = Color(0xFF14141C)
+private val ImporterSheetBg: Color @Composable get() = MeloTheme.colors.sheetBg
+private val ImporterCardBg: Color @Composable get() = MeloTheme.colors.cardSurfaceElevated
+private val ImporterFieldBg: Color @Composable get() = MeloTheme.colors.inputBg
 private val ImporterGold = Color(0xFFFFCD01)
 private val ImporterEmerald = Color(0xFF1ED760)
 private val ImporterCyan = Color(0xFF00E5FF)
-private val ImporterTextPure = Color(0xFFF7F8FA)
-private val ImporterTextMuted = Color(0x99FFFFFF)
+private val ImporterTextPure: Color @Composable get() = MeloTheme.colors.textPure
+private val ImporterTextMuted: Color @Composable get() = MeloTheme.colors.textMuted
 private val ImporterInk = Color(0xFF060608)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -195,7 +195,7 @@ fun SonicImporterModalSheet(
                         LinearProgressIndicator(
                             progress = { smoothProgress },
                             color = ImporterGold,
-                            trackColor = Color.White.copy(alpha = 0.08f),
+                            trackColor = MeloTheme.colors.glassSurface,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(7.dp)
@@ -245,7 +245,7 @@ fun SonicImporterModalSheet(
                                     if (linkOrName.isEmpty()) {
                                         Text(
                                             text = "Paste Spotify, YT Music, Apple Music link…",
-                                            color = Color.White.copy(alpha = 0.40f),
+                                            color = MeloTheme.colors.textSubtle,
                                             fontSize = 14.sp
                                         )
                                     } else {
@@ -259,7 +259,7 @@ fun SonicImporterModalSheet(
                                     modifier = Modifier
                                         .size(26.dp)
                                         .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .background(MeloTheme.colors.glassSurface)
                                         .clickable { onLinkChange("") },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -341,7 +341,7 @@ fun SonicImporterModalSheet(
                     .height(54.dp)
                     .clip(RoundedCornerShape(28.dp))
                     .background(
-                        if (canImport) ImporterGold else Color.White.copy(alpha = 0.08f)
+                        if (canImport) ImporterGold else MeloTheme.colors.glassSurface
                     )
                     .clickable(enabled = canImport) { onStartImport() },
                 horizontalArrangement = Arrangement.Center,

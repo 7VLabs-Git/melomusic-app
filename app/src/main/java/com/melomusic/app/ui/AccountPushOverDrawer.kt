@@ -36,12 +36,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.SettingsBrightness
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -59,20 +62,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val DrawerBg = Color(0xFF0A0A11)
-private val DrawerCard = Color(0xFF161622)
+private val DrawerBg: Color @Composable get() = MeloTheme.colors.drawerBg
+private val DrawerCard: Color @Composable get() = MeloTheme.colors.drawerCard
 private val DrawerGold = Color(0xFFFFCD01)
-private val DrawerPure = Color(0xFFFFFFFF)
-private val DrawerMuted = Color(0xFF9E9EB2)
+private val DrawerPure: Color @Composable get() = MeloTheme.colors.textPure
+private val DrawerMuted: Color @Composable get() = MeloTheme.colors.textMuted
 
 @Composable
 fun AccountPushOverDrawer(
@@ -80,6 +86,8 @@ fun AccountPushOverDrawer(
     isSignedIn: Boolean,
     userName: String,
     currentQuality: String,
+    themeMode: MeloThemeMode,
+    onThemeModeChange: (MeloThemeMode) -> Unit,
     showPrivacyView: Boolean,
     onShowPrivacyViewChange: (Boolean) -> Unit,
     onOpenProfile: () -> Unit,
@@ -88,6 +96,7 @@ fun AccountPushOverDrawer(
     onCheckUpdates: () -> Unit,
     onExportData: () -> Unit,
     onDeleteAllData: () -> Unit,
+    onAppearanceCardBoundsChanged: (Rect) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -195,8 +204,87 @@ fun AccountPushOverDrawer(
                     }
 
                     Spacer(Modifier.height(20.dp))
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
+                    HorizontalDivider(color = MeloTheme.colors.divider)
                     Spacer(Modifier.height(16.dp))
+
+                    // Appearance: Dark / Light / System
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { coords ->
+                                if (isOpen) {
+                                    onAppearanceCardBoundsChanged(coords.boundsInRoot())
+                                }
+                            }
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(DrawerCard)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(bottom = 10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(DrawerGold.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = when (themeMode) {
+                                        MeloThemeMode.DARK -> Icons.Rounded.DarkMode
+                                        MeloThemeMode.LIGHT -> Icons.Rounded.LightMode
+                                        MeloThemeMode.SYSTEM -> Icons.Rounded.SettingsBrightness
+                                    },
+                                    contentDescription = null,
+                                    tint = DrawerGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = "Appearance",
+                                color = DrawerPure,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MeloTheme.colors.glassSubtle)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            MeloThemeMode.entries.forEach { mode ->
+                                val selected = mode == themeMode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(
+                                            if (selected) DrawerGold else Color.Transparent
+                                        )
+                                        .clickable(enabled = isOpen) {
+                                            onThemeModeChange(mode)
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        color = if (selected) Color(0xFF0A0A11) else DrawerMuted,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
 
                     DrawerMenuItem(
                         icon = Icons.Rounded.CloudDownload,
@@ -290,7 +378,7 @@ fun AccountPushOverDrawer(
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
                     Spacer(Modifier.height(16.dp))
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
+                    HorizontalDivider(color = MeloTheme.colors.divider)
                     Spacer(Modifier.height(14.dp))
 
                     DrawerMenuItem(
@@ -349,11 +437,11 @@ fun AccountPushOverDrawer(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             containerColor = DrawerCard,
-            title = { Text("Delete all your data?", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text("Delete all your data?", color = DrawerPure, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     "This will permanently clear your liked songs, playlists, listening history, and cached files from this device.",
-                    color = Color(0xFFE0E0E8)
+                    color = DrawerMuted
                 )
             },
             confirmButton = {
@@ -368,7 +456,7 @@ fun AccountPushOverDrawer(
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) {
-                    Text("Cancel", color = Color.White)
+                    Text("Cancel", color = DrawerPure)
                 }
             }
         )

@@ -29,14 +29,14 @@ import com.melomusic.app.playback.SleepTimerManager
 import com.melomusic.app.playback.formatSleepTimerCountdown
 import kotlin.math.roundToInt
 
-private val VoidBlack = Color(0xFF050507)
-private val DeepSurface = Color(0xFF0E0E13)
-private val CardSurface = Color(0xFF17171F)
+private val VoidBlack: Color @Composable get() = MeloTheme.colors.voidBg
+private val DeepSurface: Color @Composable get() = MeloTheme.colors.sheetBg
+private val CardSurface: Color @Composable get() = MeloTheme.colors.cardSurfaceElevated
 private val MeloCyan = Color(0xFF00E5FF)
 private val MeloGold = Color(0xFFFFCD01)
 private val MeloAccent = Color(0xFFFF5252)
-private val TextPure = Color(0xFFFFFFFF)
-private val TextMuted = Color(0x9EFFFFFF)
+private val TextPure: Color @Composable get() = MeloTheme.colors.textPure
+private val TextMuted: Color @Composable get() = MeloTheme.colors.textMuted
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

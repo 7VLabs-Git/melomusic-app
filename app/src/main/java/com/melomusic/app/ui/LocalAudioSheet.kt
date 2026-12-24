@@ -46,12 +46,12 @@ import com.melomusic.app.data.LocalAudioTrack
 import com.melomusic.app.data.Song
 import kotlinx.coroutines.launch
 
-private val LocalBg = Color(0xFF0A0A10)
-private val LocalCard = Color(0xFF14141D)
+private val LocalBg: Color @Composable get() = MeloTheme.colors.sheetBg
+private val LocalCard: Color @Composable get() = MeloTheme.colors.cardSurfaceElevated
 private val LocalGold = Color(0xFFFFCD01)
 private val LocalCyan = Color(0xFF00E5FF)
-private val LocalPure = Color(0xFFF7F8FA)
-private val LocalMuted = Color(0x99FFFFFF)
+private val LocalPure: Color @Composable get() = MeloTheme.colors.textPure
+private val LocalMuted: Color @Composable get() = MeloTheme.colors.textMuted
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -382,7 +382,7 @@ fun LocalAudioModalSheet(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color(0xFF1F1F2B)),
+                                        .background(MeloTheme.colors.cardSurfaceElevated),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
