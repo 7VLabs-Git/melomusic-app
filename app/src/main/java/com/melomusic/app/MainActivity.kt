@@ -1592,6 +1592,29 @@ class MainActivity : ComponentActivity() {
         pollUpdateDownloadProgress(downloadId)
     }
 
+    private fun cancelUpdateDownload() {
+        updatePollJob?.cancel()
+        updatePollJob = null
+        val targetId = downloadId
+        downloadId = -1L
+        if (targetId != -1L) {
+            runCatching {
+                (getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager)?.remove(targetId)
+            }
+        }
+        runCatching {
+            val file = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "MeloMusic_Update.apk")
+            if (file.exists()) file.delete()
+        }
+        isDownloadingUpdate = false
+        updateDownloadProgress = 0f
+        updateDownloadedBytes = 0L
+        updateTotalBytes = 0L
+        isUpdateReadyToInstall = false
+        updateDownloadError = null
+        Toast.makeText(this, "Update download cancelled", Toast.LENGTH_SHORT).show()
+    }
+
     private fun pollUpdateDownloadProgress(targetDownloadId: Long) {
         updatePollJob?.cancel()
         updatePollJob = lifecycleScope.launch(Dispatchers.IO) {
@@ -2589,6 +2612,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onDownloadAndInstall = {
                         downloadAndInstallUpdate()
+                    },
+                    onCancelDownload = {
+                        cancelUpdateDownload()
                     },
                     onInstallReadyApk = {
                         installApk(this@MainActivity)
@@ -4129,23 +4155,55 @@ class MainActivity : ComponentActivity() {
                                     .clip(CircleShape)
                                     .background(
                                         when {
-                                            MeloTheme.isSpidey -> Color(0xFF1A1024)
+                                            MeloTheme.isSpidey -> Color.Transparent
                                             MeloTheme.isLight -> Color(0xE6FFFFFF)
                                             else -> Color.White.copy(alpha = 0.12f)
                                         }
                                     )
                             ) {
-                                Icon(
-                                    Icons.Rounded.AccountCircle,
-                                    contentDescription = "Account",
-                                    tint = when {
-                                        MeloTheme.isSpidey -> Color(0xFFFF4D58)
-                                        MeloTheme.isSakura -> Color(0xFFE03E78)
-                                        MeloTheme.isLight -> Color(0xFFE6A800)
-                                        else -> Color(0xFFFFD54F)
-                                    },
-                                    modifier = Modifier.size(28.dp)
-                                )
+                                if (MeloTheme.isSpidey) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val w = size.width
+                                        val h = size.height
+                                        val strokePx = 2.1.dp.toPx()
+                                        val leftX = w * 0.24f
+                                        val rightX = w * 0.76f
+                                        val lineColor = Color(0xFFB0B8C8).copy(alpha = 0.72f)
+
+                                        drawLine(
+                                            color = lineColor,
+                                            start = Offset(leftX, h * 0.34f),
+                                            end = Offset(rightX, h * 0.34f),
+                                            strokeWidth = strokePx,
+                                            cap = StrokeCap.Round
+                                        )
+                                        drawLine(
+                                            color = lineColor,
+                                            start = Offset(leftX, h * 0.50f),
+                                            end = Offset(rightX, h * 0.50f),
+                                            strokeWidth = strokePx,
+                                            cap = StrokeCap.Round
+                                        )
+                                        drawLine(
+                                            color = lineColor,
+                                            start = Offset(leftX, h * 0.66f),
+                                            end = Offset(rightX, h * 0.66f),
+                                            strokeWidth = strokePx,
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.AccountCircle,
+                                        contentDescription = "Account",
+                                        tint = when {
+                                            MeloTheme.isSakura -> Color(0xFFE03E78)
+                                            MeloTheme.isLight -> Color(0xFFE6A800)
+                                            else -> Color(0xFFFFD54F)
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.height(20.dp))

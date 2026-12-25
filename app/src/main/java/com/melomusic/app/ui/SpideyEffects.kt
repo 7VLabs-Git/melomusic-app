@@ -547,9 +547,9 @@ fun SpideyAmbientHeader(
                 maxDotRadius = 3.8.dp.toPx()
             )
 
-            // NYC Manhattan skyscraper skyline silhouette rising higher across the horizon
+            // NYC Manhattan skyscraper skyline silhouette rising across the horizon
             drawNycSkyline(
-                baseY = h * 0.48f,
+                baseY = h * 0.54f,
                 color = Color(0xFF050711),
                 windowAccentRed = SpideyRedBright,
                 windowAccentGold = SpideyYellow,
