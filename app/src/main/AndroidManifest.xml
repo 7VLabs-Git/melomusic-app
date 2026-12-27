@@ -50,6 +50,14 @@
                     android:scheme="melomusic"
                     android:host="auth-callback" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="melomusic"
+                    android:host="spotify-callback" />
+            </intent-filter>
         </activity>
 
         <provider

@@ -146,6 +146,7 @@ fun ArtistDetailScene(
                             model = artistData.imageUrl,
                             contentDescription = artistData.name,
                             contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopCenter,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {

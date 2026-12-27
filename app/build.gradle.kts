@@ -13,10 +13,16 @@ android {
         applicationId = "com.melomusic.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 28
-        versionName = "2.5.20"
+        versionCode = 30
+        versionName = "2.5.25"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        val spotifyClientId = (project.findProperty("SPOTIFY_CLIENT_ID") as? String)
+            ?.trim()
+            ?.replace("\"", "")
+            .orEmpty()
+        buildConfigField("String", "SPOTIFY_CLIENT_ID", "\"$spotifyClientId\"")
     }
 
     buildTypes {

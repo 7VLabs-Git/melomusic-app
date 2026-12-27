@@ -33,20 +33,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Equalizer
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Gavel
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.SettingsBrightness
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.DeleteForever
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Gavel
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.PersonOutline
-import androidx.compose.material.icons.rounded.PrivacyTip
-import androidx.compose.material.icons.rounded.SettingsBrightness
-import androidx.compose.material.icons.rounded.SystemUpdateAlt
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,9 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
@@ -92,7 +92,11 @@ fun AccountPushOverDrawer(
     showPrivacyView: Boolean,
     onShowPrivacyViewChange: (Boolean) -> Unit,
     onOpenProfile: () -> Unit,
+    isSpotifyConnected: Boolean = false,
+    onOpenSpotifySync: () -> Unit = {},
     onImportPlaylist: () -> Unit,
+    isEqualizerEnabled: Boolean = false,
+    onOpenEqualizer: () -> Unit = {},
     onOpenAudioQuality: () -> Unit,
     onCheckUpdates: () -> Unit,
     onExportData: () -> Unit,
@@ -135,63 +139,50 @@ fun AccountPushOverDrawer(
                         .padding(
                             top = topPad + 28.dp,
                             bottom = bottomPad + 24.dp,
-                            start = 14.dp,
-                            end = 14.dp
+                            start = 16.dp,
+                            end = 16.dp
                         )
                 ) {
-                    // Profile / Sign-In Header
+                    // Minimal Profile / Sign-In Header
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable(enabled = isOpen, onClick = onOpenProfile)
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(54.dp)
+                                .size(46.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (isSignedIn) {
-                                        Brush.linearGradient(
-                                            colors = listOf(Color(0xFFFFD83B), Color(0xFFFF9F1C))
-                                        )
-                                    } else {
-                                        Brush.linearGradient(
-                                            colors = listOf(
-                                                DrawerGold.copy(alpha = 0.22f),
-                                                DrawerGold.copy(alpha = 0.10f)
-                                            )
-                                        )
-                                    }
-                                ),
+                                .background(if (isSignedIn) DrawerGold else DrawerCard),
                             contentAlignment = Alignment.Center
                         ) {
                             if (isSignedIn) {
                                 Text(
                                     text = initial,
-                                    color = Color.Black,
-                                    fontSize = 22.sp,
-                                    fontWeight = FontWeight.Black
+                                    color = Color(0xFF0A0A11),
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Rounded.PersonOutline,
+                                    imageVector = Icons.Outlined.Person,
                                     contentDescription = null,
-                                    tint = DrawerGold,
-                                    modifier = Modifier.size(26.dp)
+                                    tint = DrawerPure,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
 
-                        Spacer(Modifier.width(14.dp))
+                        Spacer(Modifier.width(12.dp))
 
                         Text(
                             text = if (isSignedIn) userName.ifBlank { "Account" } else "Sign In",
                             color = DrawerPure,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -200,14 +191,14 @@ fun AccountPushOverDrawer(
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = DrawerMuted,
-                            modifier = Modifier.size(20.dp)
+                            tint = DrawerMuted.copy(alpha = 0.7f),
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
-                    Spacer(Modifier.height(20.dp))
-                    HorizontalDivider(color = MeloTheme.colors.divider)
                     Spacer(Modifier.height(16.dp))
+                    HorizontalDivider(color = MeloTheme.colors.divider)
+                    Spacer(Modifier.height(14.dp))
 
                     // Appearance: Dark / Light / System
                     Column(
@@ -224,7 +215,7 @@ fun AccountPushOverDrawer(
                                     Modifier
                                 }
                             )
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(DrawerCard)
                             .padding(horizontal = 12.dp, vertical = 12.dp)
                     ) {
@@ -232,49 +223,31 @@ fun AccountPushOverDrawer(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(bottom = 10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(DrawerGold.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = when (themeMode) {
-                                        MeloThemeMode.DARK -> Icons.Rounded.DarkMode
-                                        MeloThemeMode.LIGHT -> Icons.Rounded.LightMode
-                                        MeloThemeMode.SYSTEM -> Icons.Rounded.SettingsBrightness
-                                    },
-                                    contentDescription = null,
-                                    tint = DrawerGold,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
+                            Icon(
+                                imageVector = when (themeMode) {
+                                    MeloThemeMode.DARK -> Icons.Outlined.DarkMode
+                                    MeloThemeMode.LIGHT -> Icons.Outlined.LightMode
+                                    MeloThemeMode.SYSTEM -> Icons.Outlined.SettingsBrightness
+                                },
+                                contentDescription = null,
+                                tint = DrawerPure.copy(alpha = 0.85f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
                             Text(
                                 text = "Appearance",
                                 color = DrawerPure,
-                                fontSize = 14.5.sp,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f)
                             )
                             if (MeloTheme.isSakura || MeloTheme.isSpidey) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(
-                                            if (MeloTheme.isSpidey) Color(0xFFE62429).copy(alpha = 0.24f)
-                                            else Color(0xFFFF8AB5).copy(alpha = 0.25f)
-                                        )
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    Text(
-                                        text = if (MeloTheme.isSpidey) "Spidey" else "Sakura",
-                                        color = if (MeloTheme.isSpidey) Color(0xFFFF5E66) else Color(0xFFC22D68),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                                Text(
+                                    text = if (MeloTheme.isSpidey) "Spidey" else "Sakura",
+                                    color = if (MeloTheme.isSpidey) Color(0xFFFF5E66) else Color(0xFFC22D68),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                         val specialLocked = MeloTheme.isSakura || MeloTheme.isSpidey
@@ -282,7 +255,7 @@ fun AccountPushOverDrawer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .alpha(if (specialLocked) 0.45f else 1f)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(MeloTheme.colors.glassSubtle)
                                 .padding(3.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -292,14 +265,12 @@ fun AccountPushOverDrawer(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(
-                                            if (selected) DrawerGold else Color.Transparent
-                                        )
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (selected) DrawerGold else Color.Transparent)
                                         .clickable(enabled = isOpen && !specialLocked) {
                                             onThemeModeChange(mode)
                                         }
-                                        .padding(vertical = 8.dp),
+                                        .padding(vertical = 7.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -312,47 +283,53 @@ fun AccountPushOverDrawer(
                             }
                         }
                         if (specialLocked) {
-                            Spacer(Modifier.height(7.dp))
+                            Spacer(Modifier.height(6.dp))
                             Text(
                                 text = "Tap the Melo logo on Home to switch themes",
                                 color = DrawerMuted,
                                 fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 2.dp)
                             )
                         }
                     }
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(14.dp))
 
                     DrawerMenuItem(
-                        icon = Icons.Rounded.CloudDownload,
-                        iconColor = Color(0xFFBA68C8),
+                        icon = Icons.Outlined.Link,
+                        label = "Connect Apps",
+                        trailingText = if (isSpotifyConnected) "Linked" else null,
+                        enabled = isOpen,
+                        onClick = onOpenSpotifySync
+                    )
+                    DrawerMenuItem(
+                        icon = Icons.Outlined.CloudDownload,
                         label = "Import Playlist",
                         enabled = isOpen,
                         onClick = onImportPlaylist
                     )
-                    Spacer(Modifier.height(6.dp))
                     DrawerMenuItem(
-                        icon = Icons.Rounded.GraphicEq,
-                        iconColor = Color(0xFFFF7043),
+                        icon = Icons.Outlined.Equalizer,
+                        label = "Equalizer",
+                        trailingText = if (isEqualizerEnabled) "On" else null,
+                        enabled = isOpen,
+                        onClick = onOpenEqualizer
+                    )
+                    DrawerMenuItem(
+                        icon = Icons.Outlined.GraphicEq,
                         label = "Audio Quality",
                         trailingText = currentQuality,
                         enabled = isOpen,
                         onClick = onOpenAudioQuality
                     )
-                    Spacer(Modifier.height(6.dp))
                     DrawerMenuItem(
-                        icon = Icons.Rounded.SystemUpdateAlt,
-                        iconColor = Color(0xFF00E5FF),
+                        icon = Icons.Outlined.SystemUpdateAlt,
                         label = "Check Updates",
                         enabled = isOpen,
                         onClick = onCheckUpdates
                     )
-                    Spacer(Modifier.height(6.dp))
                     DrawerMenuItem(
-                        icon = Icons.Rounded.VerifiedUser,
-                        iconColor = Color(0xFF66E3A4),
+                        icon = Icons.Outlined.Shield,
                         label = "Privacy, Terms & Data",
                         enabled = isOpen,
                         onClick = { onShowPrivacyViewChange(true) }
@@ -363,13 +340,13 @@ fun AccountPushOverDrawer(
 
                     Text(
                         text = "MeloMusic",
-                        color = DrawerMuted.copy(alpha = 0.55f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.sp,
+                        color = DrawerMuted.copy(alpha = 0.45f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.8.sp,
                         modifier = Modifier
                             .align(Alignment.End)
-                            .padding(end = 8.dp)
+                            .padding(end = 6.dp)
                     )
                 }
             } else {
@@ -404,49 +381,42 @@ fun AccountPushOverDrawer(
                         Text(
                             text = "Privacy, Terms & Data",
                             color = DrawerPure,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
 
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = LegalCompliancePrefs.getAcceptanceSummary(context),
-                        fontSize = 12.sp,
-                        color = DrawerGold,
-                        modifier = Modifier.padding(horizontal = 12.dp)
+                        fontSize = 11.5.sp,
+                        color = DrawerMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp)
                     )
-                    Spacer(Modifier.height(16.dp))
-                    HorizontalDivider(color = MeloTheme.colors.divider)
                     Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(color = MeloTheme.colors.divider)
+                    Spacer(Modifier.height(10.dp))
 
                     DrawerMenuItem(
-                        icon = Icons.Rounded.PrivacyTip,
-                        iconColor = DrawerGold,
+                        icon = Icons.Outlined.Shield,
                         label = "Privacy Policy",
                         enabled = isOpen,
                         onClick = { activeLegalDoc = "privacy" }
                     )
-                    Spacer(Modifier.height(6.dp))
                     DrawerMenuItem(
-                        icon = Icons.Rounded.Gavel,
-                        iconColor = DrawerGold,
+                        icon = Icons.Outlined.Gavel,
                         label = "Terms of Service",
                         enabled = isOpen,
                         onClick = { activeLegalDoc = "terms" }
                     )
-                    Spacer(Modifier.height(6.dp))
                     DrawerMenuItem(
-                        icon = Icons.Rounded.VerifiedUser,
-                        iconColor = Color(0xFF00E5FF),
+                        icon = Icons.Outlined.Description,
                         label = "Open-Source Licenses",
                         enabled = isOpen,
                         onClick = { activeLegalDoc = "licenses" }
                     )
-                    Spacer(Modifier.height(6.dp))
                     DrawerMenuItem(
-                        icon = Icons.Rounded.Download,
-                        iconColor = Color(0xFF66E3A4),
+                        icon = Icons.Outlined.FileDownload,
                         label = "Export My Data",
                         enabled = isOpen,
                         onClick = {
@@ -454,12 +424,10 @@ fun AccountPushOverDrawer(
                             Toast.makeText(context, "Data exported to Downloads", Toast.LENGTH_SHORT).show()
                         }
                     )
-                    Spacer(Modifier.height(6.dp))
                     DrawerMenuItem(
-                        icon = Icons.Rounded.DeleteForever,
-                        iconColor = Color(0xFFFF6B6B),
+                        icon = Icons.Outlined.DeleteOutline,
                         label = "Delete My Data",
-                        labelColor = Color(0xFFFF6B6B),
+                        tint = Color(0xFFE5534B),
                         enabled = isOpen,
                         onClick = { confirmDelete = true }
                     )
@@ -490,7 +458,7 @@ fun AccountPushOverDrawer(
                         onDeleteAllData()
                     }
                 ) {
-                    Text("Delete", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                    Text("Delete", color = Color(0xFFE5534B), fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -505,19 +473,21 @@ fun AccountPushOverDrawer(
 @Composable
 private fun DrawerMenuItem(
     icon: ImageVector,
-    iconColor: Color,
     label: String,
-    labelColor: Color = DrawerPure,
+    tint: Color? = null,
     trailingText: String? = null,
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val iconTint = tint ?: DrawerPure.copy(alpha = 0.80f)
+    val textTint = tint ?: DrawerPure
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 14.dp),
+            .padding(horizontal = 10.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -525,24 +495,16 @@ private fun DrawerMenuItem(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.weight(1f)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(iconColor.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconColor,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(21.dp)
+            )
             Spacer(Modifier.width(14.dp))
             Text(
                 text = label,
-                color = labelColor,
+                color = textTint,
                 fontSize = 14.5.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -550,11 +512,12 @@ private fun DrawerMenuItem(
             )
         }
         if (!trailingText.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = trailingText,
-                color = iconColor,
+                color = DrawerMuted,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.Medium
             )
         }
     }

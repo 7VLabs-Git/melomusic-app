@@ -34,6 +34,7 @@ import com.melomusic.app.ui.SleepTimerModalSheet
 import com.melomusic.app.ui.SpideyAmbientHeader
 import com.melomusic.app.ui.SpideyMeloColors
 import com.melomusic.app.ui.SpideyTransitionOverlay
+import com.melomusic.app.ui.ConnectAppsScene
 import com.melomusic.app.ui.drawBenDayHalftone
 import com.melomusic.app.ui.drawCornerSpiderWeb
 import com.melomusic.app.ui.drawNycSkyline
@@ -42,10 +43,18 @@ import com.melomusic.app.ui.SoftwareUpdateScene
 import com.melomusic.app.ui.SonicImporterModalSheet
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import java.util.concurrent.ConcurrentHashMap
 import com.melomusic.app.data.AuthResult
 import com.melomusic.app.data.CloudVaultSnapshot
+import com.melomusic.app.data.SpotifyAuthResult
+import com.melomusic.app.data.SpotifySyncManager
+import com.melomusic.app.data.YouTubeMusicSyncManager
+import com.melomusic.app.playback.MeloEqualizerManager
+import com.melomusic.app.ui.EqualizerScene
+import com.melomusic.app.ui.SpotifyWebLoginOverlay
+import com.melomusic.app.ui.YouTubeMusicLoginOverlay
 import com.melomusic.app.data.SupabaseSyncManager
 import android.Manifest
 import android.app.Activity
@@ -229,6 +238,8 @@ sealed class NavRoute {
     object RecentlyPlayed : NavRoute()
     object Downloads : NavRoute()
     object SoftwareUpdate : NavRoute()
+    object ConnectApps : NavRoute()
+    object Equalizer : NavRoute()
     data class ArtistDetail(val artistName: String) : NavRoute()
 }
 
@@ -256,6 +267,24 @@ class MainActivity : ComponentActivity() {
     private val vaultDb by lazy { MeloVaultDatabase.getInstance(this) }
 
     private val supabaseSync by lazy { SupabaseSyncManager(this, httpClient, gson) }
+    private val spotifySync by lazy { SpotifySyncManager(this, httpClient) }
+    private val ytMusicSync by lazy { YouTubeMusicSyncManager(this, httpClient) }
+    private var spotifySyncJob: Job? = null
+    private var ytMusicSyncJob: Job? = null
+    private var isSpotifyConnected by mutableStateOf(false)
+    private var isSpotifySyncing by mutableStateOf(false)
+    private var spotifySyncProgress by mutableFloatStateOf(0f)
+    private var spotifySyncStatus by mutableStateOf("")
+    private var spotifyAutoSyncEnabled by mutableStateOf(true)
+    private var spotifyLastSyncAtMs by mutableLongStateOf(0L)
+    private var isYtMusicConnected by mutableStateOf(false)
+    private var isYtMusicSyncing by mutableStateOf(false)
+    private var ytMusicSyncProgress by mutableFloatStateOf(0f)
+    private var ytMusicSyncStatus by mutableStateOf("")
+    private var ytMusicAutoSyncEnabled by mutableStateOf(true)
+    private var ytMusicLastSyncAtMs by mutableLongStateOf(0L)
+    private var showYtMusicLogin by mutableStateOf(false)
+    private var showSpotifyWebLogin by mutableStateOf(false)
     private var cloudSyncDebounceJob: Job? = null
 
     private fun scheduleCloudVaultSync() {
@@ -593,13 +622,46 @@ class MainActivity : ComponentActivity() {
         }
 
         startBackgroundPlaybackTracker()
+        MeloEqualizerManager.init(this)
         checkGithubForUpdates(silentBackgroundCheck = true)
+
+        isSpotifyConnected = spotifySync.isConnected
+        spotifyAutoSyncEnabled = spotifySync.autoSyncEnabled
+        spotifyLastSyncAtMs = spotifySync.lastSyncAtMs
+
+        isYtMusicConnected = ytMusicSync.isConnected
+        ytMusicAutoSyncEnabled = ytMusicSync.autoSyncEnabled
+        ytMusicLastSyncAtMs = ytMusicSync.lastSyncAtMs
 
         if (intent?.getBooleanExtra("OPEN_UPDATE_SHEET", false) == true) {
             updateReturnRoute = NavRoute.Main
             currentRoute = NavRoute.SoftwareUpdate
         }
         handleGoogleOAuthRedirect(intent)
+        handleSpotifyOAuthRedirect(intent)
+
+        // Quiet background auto-sync if user connected Spotify & enabled auto-sync (>15 min cooldown)
+        if (spotifySync.isConnected && spotifySync.autoSyncEnabled &&
+            (System.currentTimeMillis() - spotifySync.lastSyncAtMs) > 15L * 60L * 1000L
+        ) {
+            lifecycleScope.launch {
+                delay(2800)
+                if (spotifySync.isConnected && !isSpotifySyncing) {
+                    startSpotifyLibrarySync(silent = true)
+                }
+            }
+        }
+        // Quiet background auto-sync for YouTube Music
+        if (ytMusicSync.isConnected && ytMusicSync.autoSyncEnabled &&
+            (System.currentTimeMillis() - ytMusicSync.lastSyncAtMs) > 15L * 60L * 1000L
+        ) {
+            lifecycleScope.launch {
+                delay(3600)
+                if (ytMusicSync.isConnected && !isYtMusicSyncing) {
+                    startYtMusicLibrarySync(silent = true)
+                }
+            }
+        }
 
         setContent {
             val systemDark = isSystemInDarkTheme()
@@ -635,6 +697,280 @@ class MainActivity : ComponentActivity() {
             currentRoute = NavRoute.SoftwareUpdate
         }
         handleGoogleOAuthRedirect(intent)
+        handleSpotifyOAuthRedirect(intent)
+    }
+
+    private fun handleSpotifyOAuthRedirect(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "melomusic" && data.host == "spotify-callback") {
+            intent.data = null
+            lifecycleScope.launch {
+                when (val res = spotifySync.completeOAuthCallback(data)) {
+                    is SpotifyAuthResult.Success -> {
+                        isSpotifyConnected = true
+                        spotifyAutoSyncEnabled = spotifySync.autoSyncEnabled
+                        currentRoute = NavRoute.ConnectApps
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Connected Spotify as ${res.displayName}!",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        startSpotifyLibrarySync(silent = false)
+                    }
+                    is SpotifyAuthResult.Error -> {
+                        Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startSpotifyLibrarySync(silent: Boolean) {
+        if (!spotifySync.isConnected || isSpotifySyncing) return
+        spotifySyncJob?.cancel()
+        spotifySyncJob = lifecycleScope.launch {
+            isSpotifySyncing = true
+            spotifySyncProgress = 0f
+            spotifySyncStatus = "Connecting to Spotify…"
+
+            val payloadResult = spotifySync.fetchLibraryPayload(
+                onStatus = { msg ->
+                    lifecycleScope.launch(Dispatchers.Main) {
+                        spotifySyncStatus = msg
+                    }
+                }
+            )
+            val payload = payloadResult.getOrNull()
+            if (payload == null) {
+                isSpotifySyncing = false
+                spotifySyncStatus = payloadResult.exceptionOrNull()?.message ?: "Spotify sync failed."
+                if (!silent) {
+                    Toast.makeText(this@MainActivity, spotifySyncStatus, Toast.LENGTH_LONG).show()
+                }
+                return@launch
+            }
+
+            val totalTracks = payload.likedTracks.size + payload.playlists.sumOf { it.tracks.size }
+            if (totalTracks == 0) {
+                spotifySync.markSyncedNow()
+                spotifyLastSyncAtMs = spotifySync.lastSyncAtMs
+                isSpotifySyncing = false
+                spotifySyncProgress = 1f
+                spotifySyncStatus = "No new tracks found in Spotify."
+                return@launch
+            }
+
+            var processed = 0
+            val existingLikedIds = likedSongsList.mapTo(mutableSetOf()) { it.id }
+            var syncedLikedCount = 0
+
+            // 1. Resolve & merge Liked Songs in parallel batches (real-time updates in My World)
+            for (batch in payload.likedTracks.chunked(6)) {
+                val matches = coroutineScope {
+                    batch.map { seed ->
+                        async(Dispatchers.IO) {
+                            val query = "${seed.title} ${seed.artist}".trim()
+                            runCatching {
+                                saavnRepository.searchSongsUnified(query).firstOrNull()
+                            }.getOrNull()
+                        }
+                    }.awaitAll()
+                }
+                val freshLiked = matches.filterNotNull().filter { existingLikedIds.add(it.id) }
+                if (freshLiked.isNotEmpty()) {
+                    likedSongsList.addAll(0, freshLiked)
+                    syncedLikedCount += freshLiked.size
+                    persistLikedSongs()
+                }
+                processed += batch.size
+                spotifySyncProgress = processed.toFloat() / totalTracks.toFloat()
+                spotifySyncStatus = "Syncing Liked Songs ($processed/$totalTracks)…"
+            }
+
+            // 2. Resolve & merge Playlists in parallel batches (show each playlist immediately as it finishes)
+            var syncedPlaylistCount = 0
+            for (plSeed in payload.playlists) {
+                val resolvedTracks = mutableListOf<Song>()
+                val seenIds = mutableSetOf<String>()
+                for (batch in plSeed.tracks.chunked(6)) {
+                    val matches = coroutineScope {
+                        batch.map { seed ->
+                            async(Dispatchers.IO) {
+                                val query = "${seed.title} ${seed.artist}".trim()
+                                runCatching {
+                                    saavnRepository.searchSongsUnified(query).firstOrNull()
+                                }.getOrNull()
+                            }
+                        }.awaitAll()
+                    }
+                    for (match in matches) {
+                        if (match != null && seenIds.add(match.id)) {
+                            resolvedTracks.add(match)
+                        }
+                    }
+                    processed += batch.size
+                    spotifySyncProgress = processed.toFloat() / totalTracks.toFloat()
+                    spotifySyncStatus = "Syncing \"${plSeed.name}\" ($processed/$totalTracks)…"
+                }
+                if (resolvedTracks.isNotEmpty()) {
+                    val existingIdx = userPlaylists.indexOfFirst {
+                        it.name.equals(plSeed.name, ignoreCase = true)
+                    }
+                    val cover = plSeed.coverUrl.ifBlank { resolvedTracks.first().thumbnailUrl }
+                    if (existingIdx != -1) {
+                        userPlaylists[existingIdx] = UserPlaylist(
+                            name = userPlaylists[existingIdx].name,
+                            coverUrl = cover,
+                            songs = resolvedTracks.toMutableList()
+                        )
+                    } else {
+                        userPlaylists.add(
+                            UserPlaylist(
+                                name = plSeed.name,
+                                coverUrl = cover,
+                                songs = resolvedTracks.toMutableList()
+                            )
+                        )
+                    }
+                    syncedPlaylistCount++
+                    persistUserPlaylists()
+                }
+            }
+            scheduleCloudVaultSync()
+
+            spotifySync.markSyncedNow()
+            spotifyLastSyncAtMs = spotifySync.lastSyncAtMs
+            spotifySyncProgress = 1f
+            isSpotifySyncing = false
+            spotifySyncStatus = "Synced $syncedLikedCount liked songs & $syncedPlaylistCount playlists!"
+            if (!silent) {
+                Toast.makeText(this@MainActivity, spotifySyncStatus, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun startYtMusicLibrarySync(silent: Boolean) {
+        if (!ytMusicSync.isConnected || isYtMusicSyncing) return
+        ytMusicSyncJob?.cancel()
+        ytMusicSyncJob = lifecycleScope.launch {
+            isYtMusicSyncing = true
+            ytMusicSyncProgress = 0f
+            ytMusicSyncStatus = "Connecting to YouTube Music…"
+
+            val payloadResult = ytMusicSync.fetchLibraryPayload(
+                onStatus = { msg ->
+                    lifecycleScope.launch(Dispatchers.Main) {
+                        ytMusicSyncStatus = msg
+                    }
+                }
+            )
+            val payload = payloadResult.getOrNull()
+            if (payload == null) {
+                isYtMusicSyncing = false
+                ytMusicSyncStatus = payloadResult.exceptionOrNull()?.message ?: "YouTube Music sync failed."
+                if (!silent) {
+                    Toast.makeText(this@MainActivity, ytMusicSyncStatus, Toast.LENGTH_LONG).show()
+                }
+                return@launch
+            }
+
+            val totalTracks = payload.likedTracks.size + payload.playlists.sumOf { it.tracks.size }
+            if (totalTracks == 0) {
+                ytMusicSync.markSyncedNow()
+                ytMusicLastSyncAtMs = ytMusicSync.lastSyncAtMs
+                isYtMusicSyncing = false
+                ytMusicSyncProgress = 1f
+                ytMusicSyncStatus = "No tracks found in YouTube Music."
+                return@launch
+            }
+
+            var processed = 0
+            val existingLikedIds = likedSongsList.mapTo(mutableSetOf()) { it.id }
+            var syncedLikedCount = 0
+
+            // 1. Resolve & merge Liked Music in parallel batches
+            for (batch in payload.likedTracks.chunked(6)) {
+                val matches = coroutineScope {
+                    batch.map { seed ->
+                        async(Dispatchers.IO) {
+                            val query = "${seed.title} ${seed.artist}".trim()
+                            runCatching {
+                                saavnRepository.searchSongsUnified(query).firstOrNull()
+                            }.getOrNull()
+                        }
+                    }.awaitAll()
+                }
+                val freshLiked = matches.filterNotNull().filter { existingLikedIds.add(it.id) }
+                if (freshLiked.isNotEmpty()) {
+                    likedSongsList.addAll(0, freshLiked)
+                    syncedLikedCount += freshLiked.size
+                    persistLikedSongs()
+                }
+                processed += batch.size
+                ytMusicSyncProgress = processed.toFloat() / totalTracks.toFloat()
+                ytMusicSyncStatus = "Syncing Liked Music ($processed/$totalTracks)…"
+            }
+
+            // 2. Resolve & merge Playlists in parallel batches
+            var syncedPlaylistCount = 0
+            for (plSeed in payload.playlists) {
+                val resolvedTracks = mutableListOf<Song>()
+                val seenIds = mutableSetOf<String>()
+                for (batch in plSeed.tracks.chunked(6)) {
+                    val matches = coroutineScope {
+                        batch.map { seed ->
+                            async(Dispatchers.IO) {
+                                val query = "${seed.title} ${seed.artist}".trim()
+                                runCatching {
+                                    saavnRepository.searchSongsUnified(query).firstOrNull()
+                                }.getOrNull()
+                            }
+                        }.awaitAll()
+                    }
+                    for (match in matches) {
+                        if (match != null && seenIds.add(match.id)) {
+                            resolvedTracks.add(match)
+                        }
+                    }
+                    processed += batch.size
+                    ytMusicSyncProgress = processed.toFloat() / totalTracks.toFloat()
+                    ytMusicSyncStatus = "Syncing \"${plSeed.name}\" ($processed/$totalTracks)…"
+                }
+                if (resolvedTracks.isNotEmpty()) {
+                    val existingIdx = userPlaylists.indexOfFirst {
+                        it.name.equals(plSeed.name, ignoreCase = true)
+                    }
+                    val cover = plSeed.coverUrl.ifBlank { resolvedTracks.first().thumbnailUrl }
+                    if (existingIdx != -1) {
+                        userPlaylists[existingIdx] = UserPlaylist(
+                            name = userPlaylists[existingIdx].name,
+                            coverUrl = cover,
+                            songs = resolvedTracks.toMutableList()
+                        )
+                    } else {
+                        userPlaylists.add(
+                            UserPlaylist(
+                                name = plSeed.name,
+                                coverUrl = cover,
+                                songs = resolvedTracks.toMutableList()
+                            )
+                        )
+                    }
+                    syncedPlaylistCount++
+                    persistUserPlaylists()
+                }
+            }
+            scheduleCloudVaultSync()
+
+            ytMusicSync.markSyncedNow()
+            ytMusicLastSyncAtMs = ytMusicSync.lastSyncAtMs
+            ytMusicSyncProgress = 1f
+            isYtMusicSyncing = false
+            ytMusicSyncStatus = "Synced $syncedLikedCount liked songs & $syncedPlaylistCount playlists!"
+            if (!silent) {
+                Toast.makeText(this@MainActivity, ytMusicSyncStatus, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun handleGoogleOAuthRedirect(intent: Intent?) {
@@ -1990,6 +2326,14 @@ class MainActivity : ComponentActivity() {
                     currentRoute = updateReturnRoute
                 }
 
+                currentRoute == NavRoute.ConnectApps -> {
+                    currentRoute = NavRoute.Main
+                }
+
+                currentRoute == NavRoute.Equalizer -> {
+                    currentRoute = NavRoute.Main
+                }
+
                 currentRoute is NavRoute.PlaylistDetail -> {
                     val back = playlistReturnRoute
                     playlistReturnRoute = NavRoute.Main
@@ -2055,7 +2399,9 @@ class MainActivity : ComponentActivity() {
             if (showAccountDrawer && (
                     currentRoute == NavRoute.ProfilePortal ||
                         currentRoute == NavRoute.AuthPortal ||
-                        currentRoute == NavRoute.SoftwareUpdate
+                        currentRoute == NavRoute.SoftwareUpdate ||
+                        currentRoute == NavRoute.ConnectApps ||
+                        currentRoute == NavRoute.Equalizer
                     )
             ) {
                 delay(420)
@@ -2070,6 +2416,7 @@ class MainActivity : ComponentActivity() {
             prefs.getString("pref_streaming_quality", "Data Saver") ?: "Data Saver"
         }
         val isUserSignedIn = supabaseSync.isLoggedIn || userProfileName != null
+        val eqUiState by MeloEqualizerManager.state.collectAsState()
 
         Box(Modifier.fillMaxSize().background(MeloTheme.colors.drawerBg)) {
             // Drawer stays mounted behind opaque main screen — pure translationX, zero offscreen alpha blend buffer!
@@ -2095,10 +2442,22 @@ class MainActivity : ComponentActivity() {
                         currentRoute = if (isUserSignedIn) NavRoute.ProfilePortal else NavRoute.AuthPortal
                     }
                 },
+                isSpotifyConnected = isSpotifyConnected,
+                onOpenSpotifySync = {
+                    if (showAccountDrawer) {
+                        currentRoute = NavRoute.ConnectApps
+                    }
+                },
                 onImportPlaylist = {
                     if (showAccountDrawer) {
                         showAccountDrawer = false
                         showImportSheet = true
+                    }
+                },
+                isEqualizerEnabled = eqUiState.isEnabled,
+                onOpenEqualizer = {
+                    if (showAccountDrawer) {
+                        currentRoute = NavRoute.Equalizer
                     }
                 },
                 onOpenAudioQuality = {
@@ -2205,7 +2564,9 @@ class MainActivity : ComponentActivity() {
                     targetState = if (
                         currentRoute == NavRoute.ProfilePortal ||
                         currentRoute == NavRoute.AuthPortal ||
-                        currentRoute == NavRoute.SoftwareUpdate
+                        currentRoute == NavRoute.SoftwareUpdate ||
+                        currentRoute == NavRoute.ConnectApps ||
+                        currentRoute == NavRoute.Equalizer
                     ) NavRoute.Main else currentRoute,
                     transitionSpec = {
                         val slideEase = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
@@ -2414,7 +2775,9 @@ class MainActivity : ComponentActivity() {
 
                                 is NavRoute.AuthPortal,
                                 is NavRoute.ProfilePortal,
-                                is NavRoute.SoftwareUpdate -> {}
+                                is NavRoute.SoftwareUpdate,
+                                is NavRoute.ConnectApps,
+                                is NavRoute.Equalizer -> {}
                             }
                         }
                     }
@@ -2446,7 +2809,9 @@ class MainActivity : ComponentActivity() {
                 visible = playerState.song != null && playerTier == PlayerTier.MINI &&
                         currentRoute != NavRoute.AuthPortal &&
                         currentRoute != NavRoute.ProfilePortal &&
-                        currentRoute != NavRoute.SoftwareUpdate,
+                        currentRoute != NavRoute.SoftwareUpdate &&
+                        currentRoute != NavRoute.ConnectApps &&
+                        currentRoute != NavRoute.Equalizer,
                 enter = slideInVertically(
                     initialOffsetY = { it / 2 },
                     animationSpec = tween(260, easing = FastOutSlowInEasing)
@@ -2619,6 +2984,143 @@ class MainActivity : ComponentActivity() {
                     onInstallReadyApk = {
                         installApk(this@MainActivity)
                     }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = currentRoute == NavRoute.ConnectApps,
+                enter = slideInHorizontally(
+                    animationSpec = tween(380, easing = overlayEase),
+                    initialOffsetX = { it / 3 }
+                ) + fadeIn(tween(240, easing = overlayEase)),
+                exit = slideOutHorizontally(
+                    animationSpec = tween(320, easing = overlayEase),
+                    targetOffsetX = { it / 3 }
+                ) + fadeOut(tween(220, easing = overlayEase))
+            ) {
+                ConnectAppsScene(
+                    isSpotifyConnected = isSpotifyConnected,
+                    spotifyDisplayName = spotifySync.displayName,
+                    spotifyLastSyncAtMs = spotifyLastSyncAtMs,
+                    spotifyAutoSyncEnabled = spotifyAutoSyncEnabled,
+                    isSpotifySyncing = isSpotifySyncing,
+                    spotifySyncProgress = spotifySyncProgress,
+                    spotifySyncStatus = spotifySyncStatus,
+                    onToggleSpotifyAutoSync = { enabled ->
+                        spotifyAutoSyncEnabled = enabled
+                        spotifySync.autoSyncEnabled = enabled
+                    },
+                    onConnectSpotify = { showSpotifyWebLogin = true },
+                    onSyncSpotifyNow = { startSpotifyLibrarySync(silent = false) },
+                    onDisconnectSpotify = {
+                        spotifySyncJob?.cancel()
+                        spotifySync.disconnect()
+                        isSpotifyConnected = false
+                        isSpotifySyncing = false
+                        spotifySyncProgress = 0f
+                        spotifySyncStatus = ""
+                        spotifyLastSyncAtMs = 0L
+                        Toast.makeText(this@MainActivity, "Spotify disconnected", Toast.LENGTH_SHORT).show()
+                    },
+                    isYtMusicConnected = isYtMusicConnected,
+                    ytMusicLastSyncAtMs = ytMusicLastSyncAtMs,
+                    ytMusicAutoSyncEnabled = ytMusicAutoSyncEnabled,
+                    isYtMusicSyncing = isYtMusicSyncing,
+                    ytMusicSyncProgress = ytMusicSyncProgress,
+                    ytMusicSyncStatus = ytMusicSyncStatus,
+                    onToggleYtMusicAutoSync = { enabled ->
+                        ytMusicAutoSyncEnabled = enabled
+                        ytMusicSync.autoSyncEnabled = enabled
+                    },
+                    onConnectYouTubeMusic = { showYtMusicLogin = true },
+                    onSyncYtMusicNow = { startYtMusicLibrarySync(silent = false) },
+                    onDisconnectYtMusic = {
+                        ytMusicSyncJob?.cancel()
+                        ytMusicSync.disconnect()
+                        isYtMusicConnected = false
+                        isYtMusicSyncing = false
+                        ytMusicSyncProgress = 0f
+                        ytMusicSyncStatus = ""
+                        ytMusicLastSyncAtMs = 0L
+                        Toast.makeText(this@MainActivity, "YouTube Music disconnected", Toast.LENGTH_SHORT).show()
+                    },
+                    onConnectAppleMusic = {
+                        Toast.makeText(this@MainActivity, "Apple Music coming soon!", Toast.LENGTH_SHORT).show()
+                    },
+                    onBack = { currentRoute = NavRoute.Main }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = currentRoute == NavRoute.Equalizer,
+                enter = slideInHorizontally(
+                    animationSpec = tween(380, easing = overlayEase),
+                    initialOffsetX = { it / 3 }
+                ) + fadeIn(tween(240, easing = overlayEase)),
+                exit = slideOutHorizontally(
+                    animationSpec = tween(320, easing = overlayEase),
+                    targetOffsetX = { it / 3 }
+                ) + fadeOut(tween(220, easing = overlayEase))
+            ) {
+                EqualizerScene(onBack = { currentRoute = NavRoute.Main })
+            }
+
+            if (showSpotifyWebLogin) {
+                SpotifyWebLoginOverlay(
+                    onSessionCaptured = { spDc, spKey ->
+                        showSpotifyWebLogin = false
+                        lifecycleScope.launch {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Connecting to Spotify…",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            val res = spotifySync.saveSpDcSession(spDc, spKey)
+                            val name = res.getOrNull()
+                            if (name != null) {
+                                isSpotifyConnected = true
+                                spotifyAutoSyncEnabled = spotifySync.autoSyncEnabled
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Connected Spotify as $name!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                startSpotifyLibrarySync(silent = false)
+                            } else {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    res.exceptionOrNull()?.message ?: "Could not connect Spotify. Please try again.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    },
+                    onDismiss = { showSpotifyWebLogin = false }
+                )
+            }
+
+            if (showYtMusicLogin) {
+                YouTubeMusicLoginOverlay(
+                    onCookiesCaptured = { cookies ->
+                        showYtMusicLogin = false
+                        if (ytMusicSync.saveSessionCookies(cookies)) {
+                            isYtMusicConnected = true
+                            ytMusicAutoSyncEnabled = ytMusicSync.autoSyncEnabled
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Connected YouTube Music!",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            startYtMusicLibrarySync(silent = false)
+                        } else {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Please sign in to YouTube Music first.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onDismiss = { showYtMusicLogin = false }
                 )
             }
 
@@ -4194,14 +4696,14 @@ class MainActivity : ComponentActivity() {
                                     }
                                 } else {
                                     Icon(
-                                        Icons.Rounded.AccountCircle,
-                                        contentDescription = "Account",
+                                        Icons.Rounded.Settings,
+                                        contentDescription = "Settings",
                                         tint = when {
                                             MeloTheme.isSakura -> Color(0xFFE03E78)
-                                            MeloTheme.isLight -> Color(0xFFE6A800)
-                                            else -> Color(0xFFFFD54F)
+                                            MeloTheme.isLight -> Color(0xFF4B5563)
+                                            else -> Color(0xFFE5E7EB)
                                         },
-                                        modifier = Modifier.size(28.dp)
+                                        modifier = Modifier.size(25.dp)
                                     )
                                 }
                             }
@@ -9602,18 +10104,69 @@ class MainActivity : ComponentActivity() {
         val lyricsTransitionProgress by animateFloatAsState(
             targetValue = if (isLyricsMode) 1f else 0f,
             animationSpec = spring(
-                dampingRatio = 0.88f,
-                stiffness = 380f
+                dampingRatio = 0.86f,
+                stiffness = 290f
             ),
             label = "lyrics_morph_progress"
         )
+
+        val density = LocalDensity.current
+        var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+        var artSourceRect by remember { mutableStateOf<Rect?>(null) }
+        var pillAvatarRect by remember { mutableStateOf<Rect?>(null) }
+        val isArtInFlight = !hasNoCoverArt &&
+            artSourceRect != null &&
+            pillAvatarRect != null &&
+            lyricsTransitionProgress > 0.002f &&
+            lyricsTransitionProgress < 0.998f
 
         Box(
             Modifier
                 .fillMaxSize()
                 .background(VoidBlack)
+                .onGloballyPositioned { coords ->
+                    rootOrigin = coords.positionInRoot()
+                }
                 .pointerInput(Unit) { detectTapGestures { } }
         ) {
+            // Single shared-element floating cover art flying smoothly between center & pill avatar
+            if (isArtInFlight) {
+                val src = artSourceRect!!
+                val dst = pillAvatarRect!!
+                val t = lyricsTransitionProgress.coerceIn(0f, 1f)
+                val easedT = FastOutSlowInEasing.transform(t)
+                val curLeft = lerp(src.left, dst.left, easedT)
+                val curTop = lerp(src.top, dst.top, easedT)
+                val curW = lerp(src.width, dst.width, easedT)
+                val curH = lerp(src.height, dst.height, easedT)
+                val curCorner = androidx.compose.ui.unit.lerp(32.dp, 16.dp, easedT)
+                val curShadow = androidx.compose.ui.unit.lerp(42.dp, 0.dp, easedT)
+
+                AsyncImage(
+                    model = song.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .zIndex(25f)
+                        .offset {
+                            IntOffset(
+                                x = curLeft.roundToInt(),
+                                y = curTop.roundToInt()
+                            )
+                        }
+                        .size(
+                            width = with(density) { curW.toDp() },
+                            height = with(density) { curH.toDp() }
+                        )
+                        .shadow(
+                            elevation = curShadow,
+                            shape = RoundedCornerShape(curCorner),
+                            ambientColor = artworkColor,
+                            spotColor = artworkColor
+                        )
+                        .clip(RoundedCornerShape(curCorner))
+                )
+            }
             val infinite = rememberInfiniteTransition(label = "blob_infinite")
             val offsetX1 by infinite.animateFloat(
                 initialValue = -70f,
@@ -9635,9 +10188,9 @@ class MainActivity : ComponentActivity() {
             )
 
             val isLightPlayer = MeloTheme.isLight
-            // Ambient blobs bloom wider & deeper when entering Lyrics mode
-            val auraScale = lerp(1.0f, 1.28f, lyricsTransitionProgress)
-            val auraAlpha = if (isLightPlayer) lerp(0.84f, 0.92f, lyricsTransitionProgress) else lerp(0.85f, 0.94f, lyricsTransitionProgress)
+            // Ambient blobs bloom wider & richer across the whole player canvas
+            val auraScale = lerp(1.12f, 1.38f, lyricsTransitionProgress)
+            val auraAlpha = if (isLightPlayer) lerp(0.90f, 0.96f, lyricsTransitionProgress) else lerp(0.94f, 1.0f, lyricsTransitionProgress)
 
             val effectivePrimaryOrb = when {
                 hasNoCoverArt && MeloTheme.isSpidey -> Color(0xFFE62429)
@@ -9665,16 +10218,17 @@ class MainActivity : ComponentActivity() {
                     val c1 = Offset(
                         x = size.width / 2 + offsetX1,
                         y = size.height * lerp(
-                            0.35f,
-                            0.25f,
+                            0.32f,
+                            0.24f,
                             lyricsTransitionProgress
                         ) + offsetY1
                     )
-                    val r1 = size.width * 0.92f * auraScale
+                    val r1 = size.width * 1.08f * auraScale
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to effectivePrimaryOrb.copy(alpha = 0.96f),
-                            0.50f to effectivePrimaryOrb.copy(alpha = 0.48f),
+                            0.0f to effectivePrimaryOrb.copy(alpha = 1.0f),
+                            0.42f to effectivePrimaryOrb.copy(alpha = 0.68f),
+                            0.74f to effectivePrimaryOrb.copy(alpha = 0.28f),
                             1.0f to Color.Transparent,
                             center = c1,
                             radius = r1
@@ -9685,16 +10239,17 @@ class MainActivity : ComponentActivity() {
                     val c2 = Offset(
                         x = size.width / 2 - offsetX1,
                         y = size.height * lerp(
-                            0.65f,
+                            0.64f,
                             0.72f,
                             lyricsTransitionProgress
                         ) - offsetY1
                     )
-                    val r2 = size.width * 0.88f * auraScale
+                    val r2 = size.width * 1.04f * auraScale
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to effectiveSecondaryOrb.copy(alpha = 0.92f),
-                            0.50f to effectiveSecondaryOrb.copy(alpha = 0.44f),
+                            0.0f to effectiveSecondaryOrb.copy(alpha = 0.98f),
+                            0.44f to effectiveSecondaryOrb.copy(alpha = 0.62f),
+                            0.76f to effectiveSecondaryOrb.copy(alpha = 0.24f),
                             1.0f to Color.Transparent,
                             center = c2,
                             radius = r2
@@ -9702,15 +10257,32 @@ class MainActivity : ComponentActivity() {
                         radius = r2,
                         center = c2
                     )
+                    // Subtle 3rd crown bloom behind top artwork edge
+                    val c3 = Offset(
+                        x = size.width * 0.28f + offsetX1 * 0.6f,
+                        y = size.height * 0.14f
+                    )
+                    val r3 = size.width * 0.72f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to effectiveSecondaryOrb.copy(alpha = 0.55f),
+                            0.55f to effectivePrimaryOrb.copy(alpha = 0.22f),
+                            1.0f to Color.Transparent,
+                            center = c3,
+                            radius = r3
+                        ),
+                        radius = r3,
+                        center = c3
+                    )
                 }
             }
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
                         listOf(
-                            VoidBlack.copy(alpha = lerp(0.0f, if (isLightPlayer) 0.10f else 0.22f, lyricsTransitionProgress)),
-                            VoidBlack.copy(alpha = lerp(if (isLightPlayer) 0.12f else 0.20f, if (isLightPlayer) 0.24f else 0.42f, lyricsTransitionProgress)),
-                            VoidBlack.copy(alpha = if (isLightPlayer) 0.50f else 0.74f)
+                            VoidBlack.copy(alpha = lerp(0.0f, if (isLightPlayer) 0.08f else 0.16f, lyricsTransitionProgress)),
+                            VoidBlack.copy(alpha = lerp(if (isLightPlayer) 0.06f else 0.12f, if (isLightPlayer) 0.18f else 0.34f, lyricsTransitionProgress)),
+                            VoidBlack.copy(alpha = if (isLightPlayer) 0.42f else 0.64f)
                         )
                     )
                 )
@@ -9737,30 +10309,43 @@ class MainActivity : ComponentActivity() {
                             .weight(1f)
                             .padding(horizontal = 8.dp)
                             .graphicsLayer {
-                                val pillProgress = ((lyricsTransitionProgress - 0.25f) / 0.75f).coerceIn(0f, 1f)
+                                val pillProgress = ((lyricsTransitionProgress - 0.18f) / 0.82f).coerceIn(0f, 1f)
                                 alpha = pillProgress
-                                translationY = (1f - lyricsTransitionProgress) * 14.dp.toPx()
-                                val s = lerp(0.88f, 1f, lyricsTransitionProgress)
-                                scaleX = s
-                                scaleY = s
                             }
                     ) {
-                        if (lyricsTransitionProgress > 0.01f) {
-                            Row(
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(50))
+                                .background(MeloTheme.colors.glassSurface)
+                                .clickable(enabled = lyricsTransitionProgress > 0.5f) {
+                                    activeTab = "Player"
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(50))
-                                    .background(MeloTheme.colors.glassSurface)
-                                    .clickable(enabled = lyricsTransitionProgress > 0.5f) {
-                                        activeTab = "Player"
+                                    .size(32.dp)
+                                    .onGloballyPositioned { coords ->
+                                        val b = coords.boundsInRoot()
+                                        if (b.width > 0f && b.height > 0f) {
+                                            pillAvatarRect = Rect(
+                                                left = b.left - rootOrigin.x,
+                                                top = b.top - rootOrigin.y,
+                                                right = b.right - rootOrigin.x,
+                                                bottom = b.bottom - rootOrigin.y
+                                            )
+                                        }
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .graphicsLayer {
+                                        alpha = if (isArtInFlight) 0f else 1f
+                                    }
                             ) {
                                 if (hasNoCoverArt) {
                                     Box(
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .fillMaxSize()
                                             .clip(CircleShape)
                                             .background(Color(0xFFFFCD01).copy(alpha = 0.22f)),
                                         contentAlignment = Alignment.Center
@@ -9778,46 +10363,61 @@ class MainActivity : ComponentActivity() {
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .fillMaxSize()
                                             .clip(CircleShape)
                                     )
                                 }
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = song.title,
-                                        color = TextPure,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        modifier = Modifier.basicMarquee()
-                                    )
-                                    Text(
-                                        text = song.artist,
-                                        color = TextMuted,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(TextPure)
-                                        .clickable(enabled = lyricsTransitionProgress > 0.5f) {
-                                            onTogglePlay()
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = null,
-                                        tint = VoidBlack,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .graphicsLayer {
+                                        val p = ((lyricsTransitionProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                                        alpha = p
+                                        translationX = (1f - p) * 10.dp.toPx()
+                                    }
+                            ) {
+                                Text(
+                                    text = song.title,
+                                    color = TextPure,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    modifier = Modifier.basicMarquee()
+                                )
+                                Text(
+                                    text = song.artist,
+                                    color = TextMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .graphicsLayer {
+                                        val p = ((lyricsTransitionProgress - 0.42f) / 0.58f).coerceIn(0f, 1f)
+                                        alpha = p
+                                        val s = lerp(0.75f, 1f, p)
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                                    .clip(CircleShape)
+                                    .background(TextPure)
+                                    .clickable(enabled = lyricsTransitionProgress > 0.5f) {
+                                        onTogglePlay()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = VoidBlack,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -9864,18 +10464,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // LAYER B: Player Artwork + Controls (single fixed-height layout, zero weight thrashing)
+                    // LAYER B: Player Artwork + Controls (artwork flies upward into pill avatar!)
                     if (lyricsTransitionProgress < 0.995f) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    alpha = (1f - lyricsTransitionProgress * 1.55f).coerceIn(0f, 1f)
-                                    translationY = -lyricsTransitionProgress * 38.dp.toPx()
-                                    val s = lerp(1f, 0.90f, lyricsTransitionProgress)
-                                    scaleX = s
-                                    scaleY = s
-                                }
+                            modifier = Modifier.fillMaxSize()
                         ) {
                             Box(
                                 Modifier.weight(1f).fillMaxWidth(),
@@ -9887,27 +10479,56 @@ class MainActivity : ComponentActivity() {
                                         animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
                                         label = "art_scale"
                                     )
-                                    AsyncImage(
-                                        model = song.thumbnailUrl,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        onError = { artLoadFailed = true },
-                                        onSuccess = { artLoadFailed = false },
+                                    Box(
                                         modifier = Modifier
-                                            .size(290.dp)
+                                            .size(324.dp)
                                             .scale(artScale)
-                                            .clip(RoundedCornerShape(32.dp))
-                                            .shadow(
-                                                36.dp,
-                                                RoundedCornerShape(32.dp),
-                                                ambientColor = artworkColor,
-                                                spotColor = artworkColor
-                                            )
-                                    )
+                                            .onGloballyPositioned { coords ->
+                                                if (lyricsTransitionProgress < 0.02f) {
+                                                    val b = coords.boundsInRoot()
+                                                    if (b.width > 0f && b.height > 0f) {
+                                                        artSourceRect = Rect(
+                                                            left = b.left - rootOrigin.x,
+                                                            top = b.top - rootOrigin.y,
+                                                            right = b.right - rootOrigin.x,
+                                                            bottom = b.bottom - rootOrigin.y
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            .graphicsLayer {
+                                                alpha = if (isArtInFlight || lyricsTransitionProgress >= 0.998f) 0f else 1f
+                                            }
+                                    ) {
+                                        AsyncImage(
+                                            model = song.thumbnailUrl,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            onError = { artLoadFailed = true },
+                                            onSuccess = { artLoadFailed = false },
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(32.dp))
+                                                .shadow(
+                                                    42.dp,
+                                                    RoundedCornerShape(32.dp),
+                                                    ambientColor = artworkColor,
+                                                    spotColor = artworkColor
+                                                )
+                                        )
+                                    }
                                 }
                             }
 
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 18.dp)) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 32.dp, vertical = 18.dp)
+                                    .graphicsLayer {
+                                        alpha = (1f - lyricsTransitionProgress * 1.8f).coerceIn(0f, 1f)
+                                        translationY = lyricsTransitionProgress * 28.dp.toPx()
+                                    }
+                            ) {
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
