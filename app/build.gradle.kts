@@ -13,8 +13,8 @@ android {
         applicationId = "com.melomusic.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 30
-        versionName = "2.5.25"
+        versionCode = 31
+        versionName = "2.5.26"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

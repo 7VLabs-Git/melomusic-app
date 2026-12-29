@@ -1590,6 +1590,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private var isRefillingQueue = false
+    private var playFirstNewWhenRefillDone = false
 
     private fun startSongPlayback(song: Song, contextQueue: List<Song>) {
         player.state.value.song?.let { if (it.id != song.id) playbackHistory.add(it) }
@@ -1616,22 +1617,59 @@ class MainActivity : ComponentActivity() {
         prewarmAndAutoCacheUpcomingTracks()
 
         val autoRadioEnabled = prefs.getBoolean("pref_auto_radio", true)
-        if (autoRadioEnabled && currentQueue.size - currentQueueIndex <= 5 && !isRefillingQueue) {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val hasNetwork = cm?.activeNetwork != null
-            if (hasNetwork) {
-                isRefillingQueue = true
-                lifecycleScope.launch(Dispatchers.IO) {
-                    val nextBatch = runCatching { saavnRepository.getNextEndlessBatch() }.getOrDefault(emptyList())
-                    withContext(Dispatchers.Main) {
-                        if (nextBatch.isNotEmpty()) {
-                            val existingIds = currentQueue.map { it.id }.toSet()
-                            currentQueue.addAll(nextBatch.filter { it.id !in existingIds })
-                            persistQueueState(song)
-                            prewarmAndAutoCacheUpcomingTracks()
-                        }
-                        isRefillingQueue = false
+        if (autoRadioEnabled && currentQueue.size - currentQueueIndex <= 6 && !isRefillingQueue) {
+            refillEndlessRadioQueue(seedSong = currentQueue.lastOrNull() ?: song)
+        }
+    }
+
+    private fun refillEndlessRadioQueue(seedSong: Song, playFirstNewAfter: Boolean = false) {
+        if (playFirstNewAfter) playFirstNewWhenRefillDone = true
+        if (isRefillingQueue) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm?.activeNetwork == null) {
+            playFirstNewWhenRefillDone = false
+            return
+        }
+        isRefillingQueue = true
+
+        val excludeIds = buildSet {
+            currentQueue.forEach { add(it.id) }
+            playbackHistory.forEach { add(it.id) }
+        }
+        val excludeTitles = buildSet {
+            currentQueue.forEach { add(it.title) }
+            playbackHistory.forEach { add(it.title) }
+        }
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            val nextBatch = runCatching {
+                saavnRepository.getNextEndlessBatch(
+                    seedSong = seedSong,
+                    excludeIds = excludeIds,
+                    excludeTitles = excludeTitles
+                )
+            }.getOrDefault(emptyList())
+
+            withContext(Dispatchers.Main) {
+                val shouldAdvance = playFirstNewWhenRefillDone
+                playFirstNewWhenRefillDone = false
+                val existingIds = currentQueue.map { it.id }.toSet()
+                val fresh = nextBatch.filter { it.id !in existingIds }
+                isRefillingQueue = false
+                if (fresh.isNotEmpty()) {
+                    val insertStart = currentQueue.size
+                    currentQueue.addAll(fresh)
+                    val anchor = currentQueue.getOrNull(currentQueueIndex) ?: fresh.first()
+                    persistQueueState(anchor)
+                    prewarmAndAutoCacheUpcomingTracks()
+                    if (shouldAdvance) {
+                        currentQueueIndex = insertStart
+                        startSongPlayback(currentQueue[currentQueueIndex], currentQueue)
                     }
+                } else if (shouldAdvance && currentQueue.isNotEmpty()) {
+                    // Network fallback only if genuinely zero fresh tracks returned
+                    currentQueueIndex = 0
+                    startSongPlayback(currentQueue[0], currentQueue)
                 }
             }
         }
@@ -1666,6 +1704,20 @@ class MainActivity : ComponentActivity() {
                     ?: saavnRepository.getStreamUrl(target)?.also { preResolvedStreamUrls[target.id] = it }
             }
             return
+        }
+
+        // True unlimited radio: when reaching the end of the list, fetch fresh unseen songs
+        // instead of wrapping back to index 0 and repeating the same playlist!
+        val autoRadioEnabled = prefs.getBoolean("pref_auto_radio", true)
+        if (playMode != MODE_SHUFFLE && currentQueueIndex + 1 >= currentQueue.size && autoRadioEnabled) {
+            val seed = currentQueue.lastOrNull() ?: currentTrack
+            if (seed != null) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                if (cm?.activeNetwork != null) {
+                    refillEndlessRadioQueue(seedSong = seed, playFirstNewAfter = true)
+                    return
+                }
+            }
         }
 
         var nextIndex = if (playMode == MODE_SHUFFLE && currentQueue.size > 1) {

@@ -424,13 +424,21 @@ class MusicService : MediaSessionService() {
             val queue = PlaybackQueueManager.queue.value
             val currentIdx = PlaybackQueueManager.currentIndex.value
 
-            // 1. Proactive Radio Recommendations: replenish when near the end
-            if (queue.size - currentIdx <= 3 && queue.isNotEmpty()) {
-                val seed = queue.getOrNull(currentIdx) ?: queue.last()
-                val recommendations = withContext(Dispatchers.IO) {
-                    repository.getRadioRecommendations(seed, "auto-endless")
+            // 1. Proactive Radio Recommendations: replenish when near the end (excluding already played/queued)
+            if (queue.size - currentIdx <= 6 && queue.isNotEmpty()) {
+                val seed = queue.lastOrNull() ?: queue.getOrNull(currentIdx)
+                if (seed != null) {
+                    val excludeIds = queue.map { it.id }.toSet()
+                    val excludeTitles = queue.map { it.title }.toSet()
+                    val recommendations = withContext(Dispatchers.IO) {
+                        repository.getNextEndlessBatch(
+                            seedSong = seed,
+                            excludeIds = excludeIds,
+                            excludeTitles = excludeTitles
+                        )
+                    }
+                    PlaybackQueueManager.appendSongs(recommendations)
                 }
-                PlaybackQueueManager.appendSongs(recommendations)
             }
 
             // 2. Resolve Track N+1 for Gapless buffering

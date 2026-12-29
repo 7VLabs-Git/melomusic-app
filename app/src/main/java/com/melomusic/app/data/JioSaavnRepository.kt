@@ -513,13 +513,20 @@ class JioSaavnRepository(private val context: Context? = null) {
         }
     }
 
-    suspend fun getRadioRecommendations(seedSong: Song, moodHint: String = ""): List<Song> = withContext(Dispatchers.IO) {
+    suspend fun getRadioRecommendations(
+        seedSong: Song,
+        moodHint: String = "",
+        extraExcludeIds: Set<String> = emptySet(),
+        extraExcludeTitles: Set<String> = emptySet()
+    ): List<Song> = withContext(Dispatchers.IO) {
         val pool = mutableListOf<Song>()
-        val seenTrackIds = mutableSetOf(seedSong.id)
+        val seenTrackIds = mutableSetOf(seedSong.id).apply { addAll(extraExcludeIds) }
 
         val seedFingerprint = normalizeTitle(seedSong.title)
-        val seenFingerprints = mutableSetOf<String>()
-        seenFingerprints.add(seedFingerprint)
+        val seenFingerprints = mutableSetOf<String>().apply {
+            add(seedFingerprint)
+            extraExcludeTitles.mapNotNull { normalizeTitle(it).takeIf(String::isNotBlank) }.forEach(::add)
+        }
 
         // 1. YouTube Music Automix ("RDAMVM" algorithm) — primary source directly
         try {
@@ -635,21 +642,69 @@ class JioSaavnRepository(private val context: Context? = null) {
         finalizedQueue
     }
 
-    suspend fun getNextEndlessBatch(): List<Song> = withContext(Dispatchers.IO) {
-        val token = currentContinuationToken ?: return@withContext emptyList()
-        val result = ytRadioEngine.fetchContinuation(token)
-        currentContinuationToken = result.continuationToken
+    suspend fun getNextEndlessBatch(
+        seedSong: Song? = null,
+        excludeIds: Set<String> = emptySet(),
+        excludeTitles: Set<String> = emptySet()
+    ): List<Song> = withContext(Dispatchers.IO) {
+        val pool = mutableListOf<Song>()
+        val seenTrackIds = excludeIds.toMutableSet()
+        seedSong?.id?.let { seenTrackIds.add(it) }
+        val seedFingerprint = seedSong?.title?.let { normalizeTitle(it) }.orEmpty()
+        val seenFingerprints = mutableSetOf<String>().apply {
+            if (seedFingerprint.isNotBlank()) add(seedFingerprint)
+            excludeTitles.mapNotNull { normalizeTitle(it).takeIf(String::isNotBlank) }.forEach(::add)
+        }
 
-        val resolved = mutableListOf<Song>()
-        for (track in result.tracks) {
-            val search = searchSongs("${track.title} ${track.artist}")
-            val match = search.firstOrNull()
-            if (match != null) {
-                resolved.add(match)
-                cacheSongAttributes(match)
+        // 1. Continue YouTube Music Automix continuation chain (directly, zero lossy search drop!)
+        val token = currentContinuationToken
+        if (!token.isNullOrBlank()) {
+            val result = runCatching { ytRadioEngine.fetchContinuation(token) }.getOrNull()
+            if (result != null) {
+                currentContinuationToken = result.continuationToken
+                for (ytTrack in result.tracks) {
+                    if (pool.size >= 20) break
+                    if (ytTrack.videoId.isBlank()) continue
+                    val ytmSong = Song(
+                        id = "ytm_${ytTrack.videoId}",
+                        title = TrackQualityFilter.cleanDisplayTitle(ytTrack.title),
+                        artist = ytTrack.artist.replace(" - Topic", "").trim(),
+                        album = "YouTube Music",
+                        thumbnailUrl = "https://i.ytimg.com/vi/${ytTrack.videoId}/hqdefault.jpg",
+                        durationText = "3:30",
+                        encryptedMediaUrl = "",
+                        language = "global",
+                        mediaUrl = "ytm://${ytTrack.videoId}",
+                        source = "ytmusic"
+                    )
+                    if (TrackQualityFilter.isRealSong(ytmSong) &&
+                        shouldAcceptCandidate(ytmSong, seedFingerprint, seenTrackIds, seenFingerprints)
+                    ) {
+                        pool.add(ytmSong)
+                    }
+                }
+            } else {
+                currentContinuationToken = null
             }
         }
-        resolved
+
+        // 2. If continuation ran out or returned too few unseen tracks, re-seed fresh radio from latest song!
+        if (pool.size < 8 && seedSong != null) {
+            val fresh = getRadioRecommendations(
+                seedSong = seedSong,
+                moodHint = "auto-endless",
+                extraExcludeIds = seenTrackIds,
+                extraExcludeTitles = seenFingerprints
+            )
+            for (song in fresh) {
+                if (shouldAcceptCandidate(song, seedFingerprint, seenTrackIds, seenFingerprints)) {
+                    pool.add(song)
+                }
+                if (pool.size >= 20) break
+            }
+        }
+
+        pool
     }
 
     private fun shouldAcceptCandidate(
